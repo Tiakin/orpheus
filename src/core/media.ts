@@ -8,8 +8,7 @@ const pendingListeners: Array<{ event: string; listener: (...args: any[]) => voi
 
 async function getInstance(): Promise<MediaDetector> {
   if (instance) return instance;
-  if (!instancePromise) {
-    instancePromise = getMediaDetector().then((detector) => {
+  instancePromise ??= getMediaDetector().then((detector) => {
       instance = detector;
       // Flush any listeners that were queued before initialization
       for (const { event, listener } of pendingListeners) {
@@ -18,7 +17,6 @@ async function getInstance(): Promise<MediaDetector> {
       pendingListeners.length = 0;
       return detector;
     });
-  }
   return instancePromise;
 }
 
@@ -48,13 +46,8 @@ export const mediaDetector = {
       // Queue the listener — it will be flushed when getInstance() resolves
       pendingListeners.push({ event, listener });
       // Kick off initialization if not already started
-      getInstance();
+      void getInstance();
     }
-    return this;
-  },
-
-  off(event: string, listener: (...args: any[]) => void) {
-    instance?.off(event, listener);
     return this;
   },
 };

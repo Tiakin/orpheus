@@ -1,0 +1,231 @@
+import { Electroview } from "electrobun/view";
+import { createElement, ChevronDown, Download, RefreshCw, Trash, X } from "lucide";
+import type { MarketplaceTheme } from "../core/theme-manager";
+import type { DesktopAction, DesktopRPC, DesktopStatus } from "./rpc";
+
+const rpc = Electroview.defineRPC<DesktopRPC>({ maxRequestTime: 130000, handlers: { requests: {}, messages: {} } });
+new Electroview({ rpc });
+
+function element<T extends HTMLElement>(id: string): T {
+  const found = document.getElementById(id);
+  if (!found) throw new Error(`Missing element: ${id}`);
+  return found as T;
+}
+
+const error = element<HTMLDivElement>("error");
+const errorMessage = element<HTMLSpanElement>("error-message");
+const dismissError = element<HTMLButtonElement>("dismiss-error");
+const trayWarning = element<HTMLParagraphElement>("tray-warning");
+const catalogError = element<HTMLParagraphElement>("catalog-error");
+const toggle = element<HTMLButtonElement>("toggle");
+const themeList = element<HTMLUListElement>("themes");
+const portInput = element<HTMLInputElement>("port");
+let current: DesktopStatus | null = null;
+let catalog: MarketplaceTheme[] = [];
+let working = false;
+let renderedThemes = "";
+let themesOpen = false;
+let errorTimer: ReturnType<typeof setTimeout> | undefined;
+let lastStatusError: string | null = null;
+let lastRefreshError: string | null = null;
+const icons = { download: Download, refresh: RefreshCw, trash: Trash };
+
+function showError(message: string | null): void {
+  clearTimeout(errorTimer);
+  errorMessage.textContent = message;
+  error.hidden = !message;
+  if (message) errorTimer = setTimeout(() => showError(null), 5000);
+}
+
+dismissError.append(createElement(X, { "aria-hidden": "true" }));
+dismissError.addEventListener("click", () => showError(null));
+
+function iconButton(label: string, icon: "download" | "refresh" | "trash", onClick: () => void, available = false): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = `icon${available ? " available" : ""}`;
+  button.title = label;
+  button.setAttribute("aria-label", label);
+  button.disabled = working || !!current?.busy;
+  button.append(createElement(icons[icon], { class: "theme-icon", "aria-hidden": "true" }));
+  button.addEventListener("click", onClick);
+  return button;
+}
+
+function renderThemes(): void {
+  if (!current) return;
+  const signature = JSON.stringify([current.themes, current.themeDetails, current.themeUpdates, current.currentTheme, current.busy, catalog, working]);
+  if (signature === renderedThemes) return;
+  renderedThemes = signature;
+  const installed = new Set(current.themes);
+  const activeTheme = current.currentTheme;
+  const names = [
+    activeTheme,
+    ...current.themes.filter((name) => name !== activeTheme && name !== "default"),
+    ...current.themes.filter((name) => name === "default" && name !== activeTheme),
+    ...catalog.map((theme) => theme.name).filter((name) => name !== activeTheme && !installed.has(name)),
+  ];
+  const rows = names.map((name) => {
+    const info = catalog.find((theme) => theme.name === name);
+    const local = current?.themeDetails.find((theme) => theme.name === name);
+    const isInstalled = installed.has(name);
+    const active = name === current?.currentTheme;
+    const updateInfo = current?.themeUpdates[name];
+    const update = updateInfo?.state;
+    const row = document.createElement("li");
+    row.className = `${isInstalled ? "" : "uninstalled"}${active ? " active" : ""}`;
+    const select = document.createElement("button");
+    select.type = "button";
+    select.className = "theme-name";
+    select.disabled = (!isInstalled && !active) || working || !!current?.busy;
+    const title = document.createElement("strong");
+    title.textContent = info?.displayName || local?.displayName || name;
+    select.title = updateInfo?.error || local?.error || info?.description || local?.description || name;
+    const detail = document.createElement("p");
+    const messages = [
+      active ? "Active" : "",
+      active && !isInstalled ? "Not installed" : "",
+      info?.author || local?.author ? `by ${info?.author || local?.author}` : "",
+      local?.version ? `v${local.version}` : "",
+      local?.error ? "Invalid theme metadata" : "",
+      update === "checking" ? "Checking for updates..." :
+        update === "available" ? "Update available" :
+        update === "current" ? "Up to date" :
+        update === "unknown" ? "Update status unknown" :
+        update === "error" ? "Update check failed" : "",
+    ].filter(Boolean);
+    detail.textContent = messages.join(" · ");
+    const summary = document.createElement("span");
+    summary.className = "theme-summary";
+    summary.append(title, detail);
+    select.append(summary);
+    if (active) {
+      select.classList.add("theme-toggle");
+      select.setAttribute("aria-expanded", String(themesOpen));
+      select.setAttribute("aria-controls", "themes");
+      select.append(createElement(ChevronDown, { class: "theme-chevron", "aria-hidden": "true" }));
+      select.addEventListener("click", () => setThemesOpen(!themesOpen));
+    } else {
+      select.addEventListener("click", () => void (async () => {
+        if (await action("select", name)) setThemesOpen(false);
+      })());
+    }
+    const actions = document.createElement("div");
+    actions.className = "theme-actions";
+    if (!isInstalled) {
+      if (!active) actions.append(iconButton(`Download ${name}`, "download", () => void action("install", name)));
+    } else if (name !== "default") {
+      if (name.startsWith("@")) {
+        if (update === "available" || update === "unknown") {
+          actions.append(iconButton(`Update ${name}`, "download", () => void (async () => {
+            await action("update", name);
+          })(), true));
+        } else {
+          const check = iconButton(`Check ${name} for updates`, "refresh", () => void checkUpdate(name));
+          check.disabled ||= update === "checking";
+          actions.append(check);
+        }
+      }
+      actions.append(iconButton(`Remove ${name}`, "trash", () => {
+        void (async () => {
+          await action("remove", name);
+        })();
+      }));
+    }
+    row.append(select, actions);
+    return row;
+  });
+  themeList.replaceChildren(...rows);
+  setThemesOpen(themesOpen);
+}
+
+function setThemesOpen(open: boolean): void {
+  themesOpen = open;
+  themeList.dataset["open"] = String(open);
+  for (const row of Array.from(themeList.children)) {
+    if (row instanceof HTMLLIElement) row.hidden = !open && !row.classList.contains("active");
+  }
+  themeList.querySelector<HTMLButtonElement>(".theme-toggle")?.setAttribute("aria-expanded", String(open));
+}
+
+async function refresh(): Promise<void> {
+  try {
+    const state = await rpc.request.status({});
+    lastRefreshError = null;
+    current = state;
+    toggle.textContent = working || state.busy ? "Working..." : state.running ? "Stop server" : "Start server";
+    toggle.disabled = working || state.busy;
+    element("url").textContent = `http://localhost:${state.port}/now-playing`;
+    element("track").textContent = state.track ? `${state.track.artist} - ${state.track.title}` : "No track detected";
+    trayWarning.hidden = state.trayAvailable;
+    trayWarning.textContent = state.trayAvailable ? "" : "The notification icon is unavailable. Closing this window quits Orpheus.";
+    if (document.activeElement !== portInput) portInput.value = String(state.port);
+    renderThemes();
+    if (state.error && state.error !== lastStatusError) showError(state.error);
+    lastStatusError = state.error;
+  } catch (reason) {
+    const message = reason instanceof Error ? reason.message : String(reason);
+    if (message !== lastRefreshError) showError(message);
+    lastRefreshError = message;
+  }
+}
+
+async function checkUpdate(name: string): Promise<void> {
+  try {
+    const request = rpc.request.checkThemeUpdate({ theme: name });
+    await refresh();
+    const result = await request;
+    if (result.error) showError(result.error);
+  } catch (reason) {
+    showError(reason instanceof Error ? reason.message : String(reason));
+  }
+  await refresh();
+}
+
+async function action(name: DesktopAction, value?: string): Promise<boolean> {
+  if (working) return false;
+  working = true;
+  showError(null);
+  renderThemes();
+  try {
+    const result = await rpc.request.action(value === undefined ? { action: name } : { action: name, value });
+    if (result.error) {
+      lastStatusError = result.error;
+      showError(result.error);
+      return false;
+    }
+    return true;
+  } catch (reason) {
+    showError(reason instanceof Error ? reason.message : String(reason));
+    return false;
+  } finally {
+    working = false;
+    await refresh();
+  }
+}
+
+async function loadCatalog(): Promise<void> {
+  try {
+    catalog = await rpc.request.marketplace({});
+    catalogError.hidden = true;
+    renderThemes();
+  } catch (reason) {
+    catalogError.textContent = `Could not load available themes: ${reason instanceof Error ? reason.message : String(reason)}`;
+    catalogError.hidden = false;
+  }
+}
+
+toggle.addEventListener("click", () => void action(current?.running ? "stop" : "start"));
+element("copy").addEventListener("click", () => void action("copy"));
+element("quit").addEventListener("click", () => void action("quit"));
+element<HTMLFormElement>("port-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  void action("port", portInput.value);
+});
+element<HTMLFormElement>("install-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  void action("install", element<HTMLInputElement>("theme-name").value.trim());
+});
+await refresh();
+await loadCatalog();
+setInterval(() => void refresh(), 3000);

@@ -1,6 +1,6 @@
 {
   "name": "orpheus",
-  "version": "0.2.2",
+  "version": "0.4.0",
   "private": true,
   "description": "Now Playing overlay for OBS - Works with any music service",
   "author": "Collectif Pixel",
@@ -9,15 +9,21 @@
   "scripts": {
     "dev": "bun run src/cli/index.ts",
     "start": "bun run src/cli/index.ts start",
-    "build": "bun build src/cli/index.ts --compile --outfile dist/orpheus"
+    "build": "bun build src/cli/index.ts --compile --outfile dist/orpheus",
+    "desktop:dev": "electrobun dev",
+    "desktop:build": "electrobun build --env=stable",
+    "check": "tsc --noEmit && tsc -p tsconfig.desktop.json"
   },
   "dependencies": {
     "@clack/prompts": "^0.11.0",
     "citty": "^0.1.6",
-    "consola": "^3.4.2",
+    "lucide": "^1.88.0",
     "picocolors": "^1.1.1"
   },
   "devDependencies": {
-    "@types/bun": "latest"
+    "@types/bun": "latest",
+    "@types/node": "^26.6.11",
+    "electrobun": "2.0.7",
+    "typescript": "^5.9.3"
   }
 }

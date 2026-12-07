@@ -1,5 +1,5 @@
-import { existsSync, readFileSync, writeFileSync, unlinkSync } from "fs";
-import { join } from "path";
+import { existsSync, readFileSync, writeFileSync, unlinkSync } from "node:fs";
+import { join } from "node:path";
 import { getConfigDir } from "./config";
 
 const PID_FILE = "orpheus.pid";
@@ -23,8 +23,8 @@ export function readPid(): number | null {
 
   try {
     const content = readFileSync(pidPath, "utf-8").trim();
-    const pid = parseInt(content, 10);
-    return isNaN(pid) ? null : pid;
+    const pid = Number.parseInt(content, 10);
+    return Number.isNaN(pid) ? null : pid;
   } catch {
     return null;
   }

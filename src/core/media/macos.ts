@@ -17,7 +17,7 @@ export class MacOSMediaDetector extends MediaDetector {
       stderr: "pipe",
     });
 
-    this.readStream();
+    void this.readStream();
   }
 
   private async readStream(): Promise<void> {

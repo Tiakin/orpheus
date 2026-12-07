@@ -1,4 +1,4 @@
-import { EventEmitter } from "events";
+import { EventEmitter } from "node:events";
 import type { NowPlayingData } from "../types";
 
 export abstract class MediaDetector extends EventEmitter {
@@ -18,7 +18,7 @@ export abstract class MediaDetector extends EventEmitter {
   }
 }
 
-export async function createMediaDetector(): Promise<MediaDetector> {
+export async function getMediaDetector(): Promise<MediaDetector> {
   const platform = process.platform;
 
   switch (platform) {
@@ -37,8 +37,4 @@ export async function createMediaDetector(): Promise<MediaDetector> {
     default:
       throw new Error(`Unsupported platform: ${platform}`);
   }
-}
-
-export async function getMediaDetector(): Promise<MediaDetector> {
-  return createMediaDetector();
 }

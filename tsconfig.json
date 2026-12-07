@@ -19,5 +19,6 @@
     "noPropertyAccessFromIndexSignature": true,
     "exactOptionalPropertyTypes": true,
     "noImplicitReturns": true
-  }
+  },
+  "exclude": ["src/desktop", "electrobun.config.ts", "hutch.config.ts", ".hutch", "build", "artifacts"]
 }

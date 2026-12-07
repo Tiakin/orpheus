@@ -1,7 +1,6 @@
 import { spawn, type Subprocess } from "bun";
 import { MediaDetector } from "./index";
 import type { NowPlayingData } from "../types";
-import { fetchCoverArt } from "./cover-fallback";
 
 const POLL_INTERVAL_MS = 500;
 
@@ -43,7 +42,7 @@ export class LinuxMediaDetector extends MediaDetector {
       }
     );
 
-    this.readFollowStream();
+    void this.readFollowStream();
   }
 
   private async readFollowStream(): Promise<void> {
@@ -65,7 +64,7 @@ export class LinuxMediaDetector extends MediaDetector {
 
         for (const line of lines) {
           if (line.trim()) {
-            this.processPlayerctlOutput(line);
+            void this.processPlayerctlOutput(line);
           }
         }
       }
@@ -83,7 +82,7 @@ export class LinuxMediaDetector extends MediaDetector {
       }
     }, POLL_INTERVAL_MS);
 
-    this.getNowPlaying().then((track) => {
+    void this.getNowPlaying().then((track) => {
       if (track) this.emitTrack(track);
     });
   }
@@ -112,7 +111,7 @@ export class LinuxMediaDetector extends MediaDetector {
 
       const currentTitle = track.title;
       const currentArtist = track.artist;
-      const coverUrl = await this.resolveArtwork(artUrl, currentArtist, currentTitle);
+      const coverUrl = await this.resolveArtwork(artUrl);
 
       if (coverUrl && this.currentTrack?.title === currentTitle && this.currentTrack?.artist === currentArtist && this.currentTrack.coverUrl !== coverUrl) {
         this.currentTrack.coverUrl = coverUrl;
@@ -146,7 +145,7 @@ export class LinuxMediaDetector extends MediaDetector {
     return null;
   }
 
-  private async resolveArtwork(artUrl: string | undefined, artist: string, title: string): Promise<string | null> {
+  private async resolveArtwork(artUrl: string | undefined): Promise<string | null> {
     if (artUrl) {
       if (artUrl.startsWith("file://")) {
         return this.loadArtworkFromFile(artUrl);
@@ -155,8 +154,7 @@ export class LinuxMediaDetector extends MediaDetector {
         return artUrl;
       }
     }
-    // Fallback to Deezer when no local artwork is available
-    return fetchCoverArt(artist, undefined, title);
+    return null;
   }
 
   private parsePlayerctlData(data: {
@@ -174,8 +172,8 @@ export class LinuxMediaDetector extends MediaDetector {
       album: data.album || undefined,
       coverUrl: undefined,
       playing: data.status === "Playing",
-      duration: data.length ? parseInt(data.length) / 1000000 : undefined,
-      elapsedTime: data.position ? parseInt(data.position) / 1000000 : undefined,
+      duration: data.length ? Number.parseInt(data.length) / 1000000 : undefined,
+      elapsedTime: data.position ? Number.parseInt(data.position) / 1000000 : undefined,
     };
   }
 
@@ -199,7 +197,7 @@ export class LinuxMediaDetector extends MediaDetector {
       const data = JSON.parse(output.trim());
       const track = this.parsePlayerctlData(data);
       const artUrl = data.artUrl?.trim();
-      const coverUrl = await this.resolveArtwork(artUrl, track.artist, track.title);
+      const coverUrl = await this.resolveArtwork(artUrl);
       if (coverUrl) {
         track.coverUrl = coverUrl;
       }

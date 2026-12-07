@@ -1,5 +1,5 @@
-import { join } from "path";
-import { existsSync, readFileSync, statSync } from "fs";
+import { join } from "node:path";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { mediaDetector } from "../core/media";
 import { loadConfig, getThemesDir } from "../core/config";
 import { cleanupPid } from "../core/daemon";
@@ -9,11 +9,16 @@ import { logger } from "../core/logger";
 import type { NowPlayingData } from "../core/types";
 
 const sseClients = new Set<WritableStreamDefaultWriter<Uint8Array>>();
+const themeClients = new Map<WritableStreamDefaultWriter<Uint8Array>, string | null>();
+const sseTimers = new Set<ReturnType<typeof setInterval>>();
 const encoder = new TextEncoder();
 
 const SSE_RECONNECT_MS = 2000;
+const themeRevisions = new Map<string, number>();
+let serverInstance = "";
 
 function broadcast(data: NowPlayingData): void {
+  if (sseClients.size === 0) return;
   const message = encoder.encode(`event: track\ndata: ${JSON.stringify(data)}\n\n`);
   for (const writer of sseClients) {
     writer.write(message).catch(() => sseClients.delete(writer));
@@ -36,6 +41,49 @@ function corsHeaders(): Record<string, string> {
 // In-memory cache for custom theme files
 const themeCache = new Map<string, { content: string; mtime: number }>();
 
+function themeState(pinnedTheme: string | null): { theme: string; revision: number; server: string } {
+  const theme = pinnedTheme || loadConfig().currentTheme;
+  return { theme, revision: themeRevisions.get(theme) || 0, server: serverInstance };
+}
+
+function sendThemeState(writer: WritableStreamDefaultWriter<Uint8Array>, pinnedTheme: string | null): void {
+  const message = encoder.encode(`event: theme\ndata: ${JSON.stringify(themeState(pinnedTheme))}\n\n`);
+  writer.write(message).catch(() => themeClients.delete(writer));
+}
+
+export function notifyThemeChanged(updatedTheme?: string): void {
+  if (updatedTheme) {
+    themeCache.delete(join(getThemesDir(), updatedTheme, "theme.html"));
+    themeRevisions.set(updatedTheme, (themeRevisions.get(updatedTheme) || 0) + 1);
+  }
+  for (const [writer, pinnedTheme] of themeClients) sendThemeState(writer, pinnedTheme);
+}
+
+function addThemeReloadScript(content: string, theme: string): string {
+  const state = JSON.stringify({ theme, revision: themeRevisions.get(theme) || 0, server: serverInstance })
+    .replaceAll("<", String.raw`\u003c`);
+  const script = `<script>
+    (() => {
+      const initial = ${state};
+      const stream = new EventSource('/api/theme-stream' + location.search);
+      stream.addEventListener('theme', (event) => {
+        try {
+          const current = JSON.parse(event.data);
+          if (current.theme !== initial.theme || current.revision !== initial.revision || current.server !== initial.server) {
+            stream.close();
+            location.reload();
+          }
+        } catch (error) {
+          console.error('Failed to process theme update:', error);
+        }
+      });
+    })();
+  </script>`;
+  if (/<\/head\s*>/i.test(content)) return content.replace(/<\/head\s*>/i, () => `${script}</head>`);
+  if (/<\/body\s*>/i.test(content)) return content.replace(/<\/body\s*>/i, () => `${script}</body>`);
+  return content + script;
+}
+
 function loadThemeFile(themePath: string): string | null {
   if (!existsSync(themePath)) return null;
 
@@ -43,7 +91,7 @@ function loadThemeFile(themePath: string): string | null {
     const mtime = statSync(themePath).mtimeMs;
     const cached = themeCache.get(themePath);
 
-    if (cached && cached.mtime === mtime) {
+    if (cached?.mtime === mtime) {
       return cached.content;
     }
 
@@ -72,30 +120,48 @@ async function handleRequest(req: Request): Promise<Response> {
     return Response.json(track, { headers: corsHeaders() });
   }
 
-  if (path === "/api/stream") {
+  if (path === "/api/stream" || path === "/api/theme-stream") {
     const { readable, writable } = new TransformStream();
     const writer = writable.getWriter();
+    const isThemeStream = path === "/api/theme-stream";
 
-    sseClients.add(writer);
+    if (isThemeStream) {
+      themeClients.set(writer, url.searchParams.get("theme") || null);
+    } else {
+      sseClients.add(writer);
+    }
 
     // Send retry hint so the browser handles reconnection natively
-    writer.write(encoder.encode(`retry: ${SSE_RECONNECT_MS}\n\n`));
+    writer.write(encoder.encode(`retry: ${SSE_RECONNECT_MS}\n\n`)).catch(() => {
+      sseClients.delete(writer);
+      themeClients.delete(writer);
+    });
 
-    const current = mediaDetector.getCurrentTrack();
-    if (current) {
-      writer.write(encoder.encode(`event: track\ndata: ${JSON.stringify(current)}\n\n`));
+    if (isThemeStream) {
+      sendThemeState(writer, themeClients.get(writer) || null);
+    } else {
+      const current = mediaDetector.getCurrentTrack();
+      if (current) {
+        writer.write(encoder.encode(`event: track\ndata: ${JSON.stringify(current)}\n\n`))
+          .catch(() => sseClients.delete(writer));
+      }
     }
 
     const keepAlive = setInterval(() => {
       writer.write(encoder.encode(": ping\n\n")).catch(() => {
         clearInterval(keepAlive);
+        sseTimers.delete(keepAlive);
         sseClients.delete(writer);
+        themeClients.delete(writer);
       });
     }, SSE_KEEP_ALIVE_MS);
+    sseTimers.add(keepAlive);
 
     req.signal.addEventListener("abort", () => {
       clearInterval(keepAlive);
+      sseTimers.delete(keepAlive);
       sseClients.delete(writer);
+      themeClients.delete(writer);
       writer.close().catch(() => {});
     });
 
@@ -114,21 +180,19 @@ async function handleRequest(req: Request): Promise<Response> {
     const config = loadConfig();
     const themeName = url.searchParams.get("theme") || config.currentTheme;
 
-    if (themeName === "default") {
-      return new Response(defaultTheme, {
-        headers: { "Content-Type": "text/html; charset=utf-8" },
-      });
-    }
-
-    const themePath = join(getThemesDir(), themeName, "theme.html");
-    const content = loadThemeFile(themePath);
+    const content = themeName === "default"
+      ? defaultTheme
+      : loadThemeFile(join(getThemesDir(), themeName, "theme.html"));
 
     if (!content) {
       return new Response(`Theme "${themeName}" not found`, { status: 404 });
     }
 
-    return new Response(content, {
-      headers: { "Content-Type": "text/html; charset=utf-8" },
+    return new Response(addThemeReloadScript(content, themeName), {
+      headers: {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store",
+      },
     });
   }
 
@@ -141,6 +205,7 @@ async function handleRequest(req: Request): Promise<Response> {
 }
 
 let port = 4242;
+let runningServer: { stop(closeActiveConnections?: boolean): void } | null = null;
 
 function gracefulShutdown(): void {
   logger.shutdown();
@@ -148,32 +213,45 @@ function gracefulShutdown(): void {
   const forceTimeout = setTimeout(() => process.exit(1), 5000);
   forceTimeout.unref?.();
 
-  for (const writer of sseClients) {
-    writer.close().catch(() => {});
-  }
-  sseClients.clear();
-  mediaDetector.stop();
+  stopServer();
   cleanupPid();
   process.exit(0);
 }
 
-export async function startServer(serverPort: number): Promise<void> {
+export function stopServer(): void {
+  for (const timer of sseTimers) clearInterval(timer);
+  sseTimers.clear();
+  for (const writer of sseClients) {
+    writer.close().catch(() => {});
+  }
+  sseClients.clear();
+  for (const writer of themeClients.keys()) {
+    writer.close().catch(() => {});
+  }
+  themeClients.clear();
+  runningServer?.stop(true);
+  runningServer = null;
+  mediaDetector.stop();
+  process.off("SIGTERM", gracefulShutdown);
+  process.off("SIGINT", gracefulShutdown);
+}
+
+export async function startServer(serverPort: number, options: { handleSignals?: boolean } = {}): Promise<void> {
+  if (runningServer) throw new Error("Orpheus server is already running");
   port = serverPort;
-
-  process.on("SIGTERM", gracefulShutdown);
-  process.on("SIGINT", gracefulShutdown);
-
-  await mediaDetector.start();
-  await mediaDetector.getNowPlaying();
+  serverInstance = crypto.randomUUID();
 
   try {
-    Bun.serve({
+    runningServer = Bun.serve({
       port,
       fetch: handleRequest,
       idleTimeout: 0,
     });
-  } catch (err: any) {
-    if (err?.code === "EADDRINUSE" || err?.message?.includes("address already in use")) {
+    await mediaDetector.start();
+    await mediaDetector.getNowPlaying();
+  } catch (err: unknown) {
+    stopServer();
+    if (err instanceof Error && ((err as NodeJS.ErrnoException).code === "EADDRINUSE" || err.message.includes("address already in use"))) {
       const error = new Error(`Port ${port} is already in use`) as NodeJS.ErrnoException;
       error.code = "EADDRINUSE";
       throw error;
@@ -181,5 +259,9 @@ export async function startServer(serverPort: number): Promise<void> {
     throw err;
   }
 
+  if (options.handleSignals !== false) {
+    process.on("SIGTERM", gracefulShutdown);
+    process.on("SIGINT", gracefulShutdown);
+  }
   logger.server(port);
 }

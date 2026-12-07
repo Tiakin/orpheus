@@ -1,0 +1,265 @@
+import Electrobun, { BrowserView, BrowserWindow, Tray, Utils } from "electrobun/main";
+import { RESOURCES_FOLDER } from "electrobun/main/paths";
+import { dlopen, FFIType, type Pointer } from "bun:ffi";
+import { join } from "node:path";
+import { loadConfig, saveConfig } from "../core/config";
+import { cleanupPid, isDaemonRunning, readPid, writePid } from "../core/daemon";
+import { mediaDetector } from "../core/media";
+import { checkThemeUpdate, getInstalledThemeDetails, installTheme, listInstalledThemes, listMarketplaceThemes, removeTheme, selectTheme } from "../core/theme-manager";
+import { notifyThemeChanged, startServer, stopServer } from "../server";
+import type { DesktopAction, DesktopRPC, DesktopStatus, ThemeUpdate } from "./rpc";
+
+let window: BrowserWindow | null = null;
+let running = false;
+let busy = false;
+let lastError: string | null = null;
+let quitting = false;
+let windowsIcon: Pointer | null = null;
+const themeUpdates = new Map<string, ThemeUpdate>();
+const checkVersions = new Map<string, number>();
+
+async function refreshThemeUpdate(theme: string): Promise<void> {
+  if (!theme.startsWith("@") || themeUpdates.get(theme)?.state === "checking") return;
+  const version = (checkVersions.get(theme) ?? 0) + 1;
+  checkVersions.set(theme, version);
+  themeUpdates.set(theme, { state: "checking" });
+  try {
+    const state = await checkThemeUpdate(theme);
+    if (checkVersions.get(theme) === version) themeUpdates.set(theme, { state });
+  } catch (error) {
+    if (checkVersions.get(theme) !== version) return;
+    const message = error instanceof Error ? error.message : String(error);
+    themeUpdates.set(theme, { state: "error", error: message });
+    console.error(`[Orpheus] Could not check updates for ${theme}: ${message}`);
+  }
+}
+
+function resetThemeUpdate(theme: string, state?: ThemeUpdate["state"]): void {
+  checkVersions.set(theme, (checkVersions.get(theme) ?? 0) + 1);
+  if (state) themeUpdates.set(theme, { state });
+  else themeUpdates.delete(theme);
+}
+
+function setWindowsWindowIcon(created: BrowserWindow): void {
+  if (process.platform !== "win32") return;
+  const hwnd = created.ptr;
+  if (!hwnd) {
+    console.error("[Orpheus] Cannot set the window icon: no window handle.");
+    return;
+  }
+  try {
+    const user32 = dlopen("user32.dll", {
+      LoadImageW: {
+        args: [FFIType.ptr, FFIType.ptr, FFIType.u32, FFIType.i32, FFIType.i32, FFIType.u32],
+        returns: FFIType.ptr,
+      },
+      SendMessageW: {
+        args: [FFIType.ptr, FFIType.u32, FFIType.u64_fast, FFIType.ptr],
+        returns: FFIType.ptr,
+      },
+    });
+    try {
+      if (!windowsIcon) {
+        const path = Buffer.from(`${join(RESOURCES_FOLDER, "app.ico")}\0`, "utf16le");
+        windowsIcon = user32.symbols.LoadImageW(null, path, 1, 0, 0, 0x10 | 0x40);
+      }
+      if (!windowsIcon) throw new Error("Cannot load the icon file.");
+      user32.symbols.SendMessageW(hwnd, 0x80, 0, windowsIcon);
+      user32.symbols.SendMessageW(hwnd, 0x80, 1, windowsIcon);
+    } finally {
+      user32.close();
+    }
+  } catch (error) {
+    console.error("[Orpheus] Cannot set the Windows window icon:", error);
+  }
+}
+
+function status(): DesktopStatus {
+  const config = loadConfig();
+  const themes = listInstalledThemes().filter((theme) => theme !== "default");
+  return {
+    running,
+    busy,
+    port: config.port,
+    currentTheme: config.currentTheme,
+    themes: ["default", ...themes],
+    themeDetails: themes.map(getInstalledThemeDetails),
+    themeUpdates: Object.fromEntries(themeUpdates),
+    trayAvailable: tray.visible,
+    track: running ? mediaDetector.getCurrentTrack() : null,
+    error: lastError,
+  };
+}
+
+function releaseServer(): void {
+  if (!running) return;
+  stopServer();
+  running = false;
+  if (readPid() === process.pid) cleanupPid();
+}
+
+async function performAction(action: DesktopAction, value?: string): Promise<void> {
+  if (action === "quit") {
+    quitting = true;
+    releaseServer();
+    Utils.quit();
+    return;
+  }
+  if (busy) throw new Error("Another operation is in progress.");
+  busy = true;
+  try {
+    switch (action) {
+      case "start": {
+        if (running) break;
+        const daemon = isDaemonRunning();
+        if (daemon.running) throw new Error(`Another Orpheus server is already running (PID ${daemon.pid}). Stop it before starting this application.`);
+        const port = loadConfig().port;
+        if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("The configured port must be between 1 and 65535.");
+        await startServer(port, { handleSignals: false });
+        if (quitting) {
+          stopServer();
+          break;
+        }
+        try {
+          writePid(process.pid);
+        } catch (error) {
+          stopServer();
+          throw error;
+        }
+        running = true;
+        break;
+      }
+      case "stop":
+        releaseServer();
+        break;
+      case "select": {
+        if (!value) throw new Error("Choose a theme.");
+        const previous = loadConfig().currentTheme;
+        selectTheme(value);
+        notifyThemeChanged();
+        if (value !== previous) void refreshThemeUpdate(value);
+        break;
+      }
+      case "install":
+        if (!value) throw new Error("Enter a theme name.");
+        await installTheme(value);
+        break;
+      case "update":
+        if (!value) throw new Error("Choose a theme.");
+        await installTheme(value, true);
+        resetThemeUpdate(value, "current");
+        notifyThemeChanged(value);
+        break;
+      case "remove":
+        if (!value) throw new Error("Choose a theme.");
+        removeTheme(value);
+        resetThemeUpdate(value);
+        notifyThemeChanged(value);
+        break;
+      case "port": {
+        if (running) throw new Error("Stop the server before changing its port.");
+        if (!value || !/^\d+$/.test(value)) throw new Error("Enter a port between 1 and 65535.");
+        const port = Number(value);
+        if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Enter a port between 1 and 65535.");
+        const config = loadConfig();
+        config.port = port;
+        saveConfig(config);
+        break;
+      }
+      case "copy":
+        Utils.clipboardWriteText(`http://localhost:${loadConfig().port}/now-playing`);
+        break;
+      default:
+        throw new Error(`Unknown action: ${String(action)}`);
+    }
+    lastError = null;
+  } finally {
+    busy = false;
+    updateMenu();
+  }
+}
+
+async function runAction(action: DesktopAction, value?: string): Promise<{ error: string | null }> {
+  try {
+    await performAction(action, value);
+    return { error: null };
+  } catch (error) {
+    lastError = error instanceof Error ? error.message : String(error);
+    console.error(`[Orpheus] ${lastError}`);
+    return { error: lastError };
+  }
+}
+
+function openWindow(): void {
+  if (window) {
+    window.show();
+    window.activate();
+    return;
+  }
+  const rpc = BrowserView.defineRPC<DesktopRPC>({
+    handlers: {
+      requests: {
+        status: () => status(),
+        action: ({ action, value }) => runAction(action, value),
+        marketplace: () => listMarketplaceThemes(),
+        checkThemeUpdate: async ({ theme }) => {
+          await refreshThemeUpdate(theme);
+          return { error: themeUpdates.get(theme)?.error ?? null };
+        },
+      },
+      messages: {},
+    },
+  });
+  const created = new BrowserWindow({
+    title: "Orpheus",
+    url: "views://mainview/index.html",
+    frame: { width: 900, height: 720 },
+    rpc,
+  });
+  window = created;
+  setWindowsWindowIcon(created);
+  created.on("close", () => {
+    if (window === created) window = null;
+    if (!tray.visible && !quitting) void runAction("quit");
+  });
+}
+
+const trayImage = process.platform === "win32" ? join(RESOURCES_FOLDER, "app.ico") : "views://assets/icon.png";
+const tray = new Tray({ title: "Orpheus", image: trayImage, template: false, width: 32, height: 32 });
+
+function updateMenu(): void {
+  tray.setMenu([
+    { type: "normal", label: "Open Orpheus", action: "open" },
+    { type: "normal", label: running ? "Stop server" : "Start server", action: running ? "stop" : "start", enabled: !busy },
+    { type: "normal", label: "Copy OBS URL", action: "copy" },
+    { type: "separator" },
+    { type: "normal", label: "Quit Orpheus", action: "quit" },
+  ]);
+}
+
+updateMenu();
+tray.on("tray-clicked", (event: unknown) => {
+  const action = (event as { data: { action: string } }).data.action;
+  if (action === "open" || !action) {
+    openWindow();
+  } else if (action === "start" || action === "stop" || action === "copy" || action === "quit") {
+    void runAction(action).then(({ error }) => {
+      if (error) void Utils.showMessageBox({ type: "error", title: "Orpheus", message: error });
+    });
+  }
+});
+
+Electrobun.events.on("reopen", openWindow);
+Electrobun.events.on("before-quit", () => {
+  quitting = true;
+  releaseServer();
+});
+process.on("SIGINT", () => void runAction("quit"));
+process.on("SIGTERM", () => void runAction("quit"));
+
+await refreshThemeUpdate(loadConfig().currentTheme);
+openWindow();
+if (!tray.visible) {
+  void Utils.showMessageBox({ type: "warning", title: "Orpheus", message: "The notification icon is unavailable. Closing the window will quit Orpheus." });
+}
+await runAction("start");

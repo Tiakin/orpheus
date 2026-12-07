@@ -34,4 +34,5 @@ export interface ThemeConfig {
   repo: string;
   version: string;
   path: string;
+  revision?: string;
 }
