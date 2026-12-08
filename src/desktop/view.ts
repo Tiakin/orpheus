@@ -3,8 +3,9 @@ import { createElement, ChevronDown, Download, RefreshCw, Trash, X } from "lucid
 import type { MarketplaceTheme } from "../core/theme-manager";
 import type { DesktopAction, DesktopRPC, DesktopStatus } from "./rpc";
 
-const rpc = Electroview.defineRPC<DesktopRPC>({ maxRequestTime: 130000, handlers: { requests: {}, messages: {} } });
-new Electroview({ rpc });
+const rpc = new Electroview({
+  rpc: Electroview.defineRPC<DesktopRPC>({ maxRequestTime: 130000, handlers: { requests: {}, messages: {} } }),
+}).rpc!;
 
 function element<T extends HTMLElement>(id: string): T {
   const found = document.getElementById(id);
@@ -82,17 +83,31 @@ function renderThemes(): void {
     title.textContent = info?.displayName || local?.displayName || name;
     select.title = updateInfo?.error || local?.error || info?.description || local?.description || name;
     const detail = document.createElement("p");
+    let updateMessage = "";
+    switch (update) {
+      case "checking":
+        updateMessage = "Checking for updates...";
+        break;
+      case "available":
+        updateMessage = "Update available";
+        break;
+      case "current":
+        updateMessage = "Up to date";
+        break;
+      case "unknown":
+        updateMessage = "Update status unknown";
+        break;
+      case "error":
+        updateMessage = "Update check failed";
+        break;
+    }
     const messages = [
       active ? "Active" : "",
       active && !isInstalled ? "Not installed" : "",
       info?.author || local?.author ? `by ${info?.author || local?.author}` : "",
       local?.version ? `v${local.version}` : "",
       local?.error ? "Invalid theme metadata" : "",
-      update === "checking" ? "Checking for updates..." :
-        update === "available" ? "Update available" :
-        update === "current" ? "Up to date" :
-        update === "unknown" ? "Update status unknown" :
-        update === "error" ? "Update check failed" : "",
+      updateMessage,
     ].filter(Boolean);
     detail.textContent = messages.join(" · ");
     const summary = document.createElement("span");
@@ -153,7 +168,13 @@ async function refresh(): Promise<void> {
     const state = await rpc.request.status({});
     lastRefreshError = null;
     current = state;
-    toggle.textContent = working || state.busy ? "Working..." : state.running ? "Stop server" : "Start server";
+    if (working || state.busy) {
+      toggle.textContent = "Working...";
+    } else if (state.running) {
+      toggle.textContent = "Stop server";
+    } else {
+      toggle.textContent = "Start server";
+    }
     toggle.disabled = working || state.busy;
     element("url").textContent = `http://localhost:${state.port}/now-playing`;
     element("track").textContent = state.track ? `${state.track.artist} - ${state.track.title}` : "No track detected";

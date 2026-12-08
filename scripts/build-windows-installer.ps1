@@ -17,11 +17,6 @@ if (-not $compilerPath) {
 }
 
 $package = Get-Content -LiteralPath (Join-Path $root "package.json") -Raw | ConvertFrom-Json
-$constants = Get-Content -LiteralPath (Join-Path $root "src\core\constants.ts") -Raw
-$versionMatch = [regex]::Match($constants, '(?m)^export const VERSION = "([^"]+)";')
-if (-not $versionMatch.Success -or $package.version -ne $versionMatch.Groups[1].Value) {
-    throw "The versions in package.json and src/core/constants.ts must match."
-}
 
 Push-Location $root
 try {

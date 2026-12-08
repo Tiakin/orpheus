@@ -61,7 +61,7 @@ function setWindowsWindowIcon(created: BrowserWindow): void {
     try {
       if (!windowsIcon) {
         const path = Buffer.from(`${join(RESOURCES_FOLDER, "app.ico")}\0`, "utf16le");
-        windowsIcon = user32.symbols.LoadImageW(null, path, 1, 0, 0, 0x10 | 0x40);
+        windowsIcon = user32.symbols.LoadImageW(null, path, 1, 0, 0, 0x10 | 0x40) as Pointer | null;
       }
       if (!windowsIcon) throw new Error("Cannot load the icon file.");
       user32.symbols.SendMessageW(hwnd, 0x80, 0, windowsIcon);
