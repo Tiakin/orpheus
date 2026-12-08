@@ -2,12 +2,14 @@ import Electrobun, { BrowserView, BrowserWindow, Tray, Utils } from "electrobun/
 import { RESOURCES_FOLDER } from "electrobun/main/paths";
 import { dlopen, FFIType, type Pointer } from "bun:ffi";
 import { join } from "node:path";
-import { loadConfig, saveConfig } from "../core/config";
+import { loadConfig, saveConfig, setConfigDir } from "../core/config";
 import { cleanupPid, isDaemonRunning, readPid, writePid } from "../core/daemon";
 import { mediaDetector } from "../core/media";
 import { checkThemeUpdate, getInstalledThemeDetails, installTheme, listInstalledThemes, listMarketplaceThemes, removeTheme, selectTheme } from "../core/theme-manager";
 import { notifyThemeChanged, startServer, stopServer } from "../server";
 import type { DesktopAction, DesktopRPC, DesktopStatus, ThemeUpdate } from "./rpc";
+
+setConfigDir(join(Utils.paths.userData, ".orpheus"));
 
 let window: BrowserWindow | null = null;
 let running = false;

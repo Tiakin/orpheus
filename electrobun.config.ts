@@ -1,11 +1,11 @@
 import { join } from "node:path";
 import type { ElectrobunConfig } from "electrobun";
-import { VERSION } from "./src/core/constants";
+import { APP_IDENTIFIER, VERSION } from "./src/core/constants";
 
 export default {
   app: {
     name: "Orpheus",
-    identifier: "dev.collectif-pixel.orpheus",
+    identifier: APP_IDENTIFIER,
     version: VERSION,
   },
   build: {
