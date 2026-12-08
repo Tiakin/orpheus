@@ -93,12 +93,21 @@ function Get-TimelineInfo($session, $playbackInfo) {
 
 const STREAM_SCRIPT = `${PS_INIT}
 $lastTrackKey = $null
+$sessionManager = $null
+$lastMediaError = $null
 function Get-MediaInfo {
   try {
-    $sessionManager = Await ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
-    $session = $sessionManager.GetCurrentSession()
-
+    if ($null -eq $script:sessionManager) {
+      $script:sessionManager = Await ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
+    }
+    try {
+      $session = $script:sessionManager.GetCurrentSession()
+    } catch {
+      $script:sessionManager = $null
+      throw
+    }
     if ($null -eq $session) {
+      $script:lastMediaError = $null
       $script:lastTrackKey = $null
       return $null
     }
@@ -106,6 +115,7 @@ function Get-MediaInfo {
     $mediaProps = Await ($session.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
     $playbackInfo = $session.GetPlaybackInfo()
     $timeline = Get-TimelineInfo $session $playbackInfo
+    $script:lastMediaError = $null
     $trackKey = @($session.SourceAppUserModelId, $mediaProps.Title, $mediaProps.Artist, $mediaProps.AlbumTitle) -join "\`t"
     $artwork = $null
     if ($trackKey -ne $script:lastTrackKey) {
@@ -123,7 +133,14 @@ function Get-MediaInfo {
       elapsedTime = $timeline.elapsedTime
       artwork = $artwork
     }
-  } catch { $null }
+  } catch {
+    $message = $_.Exception.Message
+    if ($message -ne $script:lastMediaError) {
+      [Console]::Error.WriteLine("Unable to read Windows media: $message")
+      $script:lastMediaError = $message
+    }
+    return $null
+  }
 }
 
 while ($true) {
