@@ -6,172 +6,147 @@ on:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build:
-    name: Build ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
+  verify-release:
+    name: Verify release
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify branch and version
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          git merge-base --is-ancestor HEAD origin/feat/orpheus-UI || {
+            echo "::error::Release tags must point to a commit on feat/orpheus-UI."
+            exit 1
+          }
+          node -e 'const version = require("./package.json").version; if (process.env.RELEASE_TAG !== `v${version}`) throw new Error(`Tag must match package.json version v${version}`)'
+
+  desktop-windows:
+    name: Build Windows installer
+    needs: verify-release
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.2"
+      - run: bun install --frozen-lockfile
+      - run: bunx electrobun sync
+      - run: bun run check
+      - name: Build single-file installer
+        run: ./scripts/build-windows-installer.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows-x64
+          path: artifacts/Orpheus-Setup.exe
+          if-no-files-found: error
+
+  desktop-unix:
+    name: Build ${{ matrix.platform }} desktop installer
+    needs: verify-release
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            runner: ubuntu-24.04
+            installer: build/electrobun-artifacts/linux-x64-Orpheus-Setup.tar.gz
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+            installer: build/electrobun-artifacts/linux-arm64-Orpheus-Setup.tar.gz
+          - platform: macos-arm64
+            runner: macos-15
+            installer: build/electrobun-artifacts/macos-arm64-Orpheus.dmg
+          - platform: macos-x64
+            runner: macos-15-intel
+            installer: build/electrobun-artifacts/macos-x64-Orpheus.dmg
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.2"
+      - name: Install Linux runtime libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-0 libwebkit2gtk-4.1-0 libayatana-appindicator3-1 librsvg2-2
+      - run: bun install --frozen-lockfile
+      - run: bunx electrobun sync
+      - run: bun run check
+      - run: bun run desktop:build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.platform }}
+          path: ${{ matrix.installer }}
+          if-no-files-found: error
+
+  cli:
+    name: Build CLI ${{ matrix.name }}
+    needs: verify-release
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: darwin-arm64
-            os: macos-latest
             target: bun-darwin-arm64
-            artifact: orpheus-darwin-arm64
           - name: darwin-x64
-            os: macos-latest
             target: bun-darwin-x64
-            artifact: orpheus-darwin-x64
           - name: linux-x64
-            os: ubuntu-latest
             target: bun-linux-x64
-            artifact: orpheus-linux-x64
           - name: linux-arm64
-            os: ubuntu-latest
             target: bun-linux-arm64
-            artifact: orpheus-linux-arm64
           - name: windows-x64
-            os: ubuntu-latest
             target: bun-windows-x64-baseline
-            artifact: orpheus-windows-x64.exe
-
     steps:
       - uses: actions/checkout@v4
-
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.4.2"
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
-
-      - name: Build binary
-        run: bun build src/cli/index.ts --compile --target=${{ matrix.target }} --outfile=${{ matrix.artifact }}
-
-      - name: Create tarball (Unix)
-        if: runner.os != 'Windows'
-        run: |
-          mv ${{ matrix.artifact }} orpheus
-          tar -czvf ${{ matrix.artifact }}.tar.gz orpheus
-
-      - name: Upload artifact (Unix)
-        if: runner.os != 'Windows'
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.artifact }}
-          path: ${{ matrix.artifact }}.tar.gz
-
-      - name: Upload artifact (Windows)
-        if: runner.os == 'Windows'
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.artifact }}
-          path: ${{ matrix.artifact }}
-
-  desktop-windows:
-    name: Build Windows desktop installer
-    runs-on: windows-2022
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: "1.4.2"
-
-      - name: Verify release version
-        shell: pwsh
+      - run: bun install --frozen-lockfile
+      - name: Build and package CLI
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
+          TARGET: ${{ matrix.target }}
+          PLATFORM: ${{ matrix.name }}
         run: |
-          $package = Get-Content package.json -Raw | ConvertFrom-Json
-          $constants = Get-Content src/core/constants.ts -Raw
-          $version = [regex]::Match($constants, '(?m)^export const VERSION = "([^"]+)";')
-          if (-not $version.Success -or $package.version -ne $version.Groups[1].Value -or "v$($package.version)" -ne $env:RELEASE_TAG) {
-            throw "Release tag, package.json, and src/core/constants.ts must have the same version."
-          }
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
-
-      - name: Synchronize Electrobun
-        run: bunx electrobun sync
-
-      - name: Check
-        run: bun run check
-
-      - name: Build single-file installer
-        run: ./scripts/build-windows-installer.ps1
-
-      - name: Upload desktop installer
-        uses: actions/upload-artifact@v4
+          mkdir -p cli
+          binary=orpheus
+          archive="orpheus-$PLATFORM.tar.gz"
+          if [ "$PLATFORM" = windows-x64 ]; then
+            binary=orpheus.exe
+            archive="orpheus-windows-x64.exe.tar.gz"
+          fi
+          bun build src/cli/index.ts --compile --target="$TARGET" --outfile="cli/$binary"
+          tar -czf "$archive" -C cli "$binary"
+      - uses: actions/upload-artifact@v4
         with:
-          name: orpheus-windows-desktop
-          path: artifacts/Orpheus-Setup.exe
+          name: cli-${{ matrix.name }}
+          path: orpheus-*.tar.gz
           if-no-files-found: error
 
   release:
-    needs: [build, desktop-windows]
-    runs-on: ubuntu-latest
+    needs: [desktop-windows, desktop-unix, cli]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Download artifacts
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
-          path: artifacts
-
-      - name: Prepare release files
+          path: release
+          merge-multiple: true
+      - name: Create checksums
         run: |
-          mkdir -p release
-          for dir in artifacts/*/; do
-            cp "$dir"* release/ 2>/dev/null || true
-          done
           cd release
-          shasum -a 256 * > checksums.txt
-          cat checksums.txt
-
-      - name: Create release
-        uses: softprops/action-gh-release@v2
+          sha256sum * > checksums.txt
+      - uses: softprops/action-gh-release@v2
         with:
-          files: |
-            release/*
+          files: release/*
+          fail_on_unmatched_files: true
           generate_release_notes: true
-
-  update-formula:
-    if: github.repository == 'Collectif-Pixel/orpheus'
-    needs: release
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout tap
-        uses: actions/checkout@v4
-        with:
-          repository: collectif-pixel/homebrew-tap
-          token: ${{ secrets.TAP_GITHUB_TOKEN }}
-          path: homebrew-tap
-
-      - name: Download checksums
-        run: |
-          curl -sL https://github.com/collectif-pixel/orpheus/releases/download/${{ github.ref_name }}/checksums.txt -o checksums.txt
-          cat checksums.txt
-
-      - name: Update formula
-        run: |
-          VERSION="${{ github.ref_name }}"
-          VERSION="${VERSION#v}"
-          SHA256_ARM64=$(grep "darwin-arm64" checksums.txt | cut -d' ' -f1)
-
-          cd homebrew-tap
-          sed -i "s/version \".*\"/version \"${VERSION}\"/" Formula/orpheus.rb
-          sed -i "s|releases/download/v[^/]*/|releases/download/v${VERSION}/|g" Formula/orpheus.rb
-          sed -i "s/sha256 \".*\"/sha256 \"${SHA256_ARM64}\"/" Formula/orpheus.rb
-
-      - name: Commit and push
-        run: |
-          cd homebrew-tap
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add Formula/orpheus.rb
-          git diff --staged --quiet || git commit -m "Update orpheus to ${{ github.ref_name }}"
-          git push

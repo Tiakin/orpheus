@@ -17,13 +17,22 @@
     <section>
       <h2>Server</h2>
       <p id="track">No track detected</p>
-      <div class="row"><button id="toggle">Start server</button><button id="copy" class="secondary">Copy OBS URL</button></div>
-      <p>OBS browser source: <code id="url"></code></p>
+      <div class="row">
+        <button id="toggle">Start server</button>
+        <div class="obs-address">
+          <code id="url"></code>
+          <button id="open-url" class="icon" type="button" aria-label="Open OBS URL in browser" title="Open OBS URL in browser"></button>
+          <button id="copy" class="icon" type="button" aria-label="Copy OBS URL" title="Copy OBS URL"></button>
+        </div>
+      </div>
       <form id="port-form" class="row">
         <label for="port">Port</label><input id="port" inputmode="numeric" type="number" min="1" max="65535" required>
         <button class="secondary" type="submit">Save port</button>
       </form>
-      <small>Stop the server before changing its port.</small>
+      <div class="animation-options">
+        <label class="animation-option"><input id="start-animation" type="checkbox" role="switch" disabled> Startup animation</label>
+        <label class="animation-option"><input id="stop-animation" type="checkbox" role="switch" disabled> Exit animation</label>
+      </div>
     </section>
     <section>
       <h2>Themes</h2>

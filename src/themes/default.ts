@@ -28,13 +28,10 @@ export const defaultTheme = `<!DOCTYPE html>
       border-radius: 12px;
       max-width: 400px;
       opacity: 0;
-      transform: translateY(20px);
-      transition: all 0.4s ease;
     }
 
     .container.visible {
       opacity: 1;
-      transform: translateY(0);
     }
 
     .cover {

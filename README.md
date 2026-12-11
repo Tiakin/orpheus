@@ -12,90 +12,75 @@
 
 <br />
 
-## Why Orpheus?
+## Orpheus
 
-Display what you're listening to on your stream. Orpheus detects music from any app (Deezer, Spotify, Apple Music, YouTube...) and serves a customizable overlay for OBS.
+Display what you're listening to on your stream. Orpheus detects media playing on your computer and serves a customizable browser overlay for OBS.
 
-- **Cross-platform** — Stable on macOS and Linux, experimental on Windows
-- **Universal detection** — Works with any music app (Spotify, Deezer, Apple Music...)
-- **Real-time updates** — SSE streaming with <50ms latency
-- **Community themes** — Install themes from GitHub with one command
-- **Daemon mode** — Runs in background, no terminal needed
+- Desktop interface and notification-area menu
+- Windows, Linux and macOS distributions
+- Live track updates and community themes
+- Configurable startup and exit animations
 
 <img src="./.github/usage.gif" alt="Orpheus Demo">
 
 ## Installation
 
+Download the latest desktop installer for your platform from
+[GitHub Releases](https://github.com/Tiakin/orpheus/releases/latest).
+
+### Windows
+
+Download and run **Orpheus-Setup.exe** (x64). The installer and application are not currently code-signed, so Windows may show a security warning.
+
+### Linux
+
+Download `linux-x64-Orpheus-Setup.tar.gz` or
+`linux-arm64-Orpheus-Setup.tar.gz`, extract it and follow its included README
+to run the installer. Media detection requires `playerctl` and a player that
+supports MPRIS. On Debian or Ubuntu, install the runtime dependencies with:
+
+```bash
+sudo apt install playerctl libgtk-3-0 libwebkit2gtk-4.1-0 libayatana-appindicator3-1 librsvg2-2
+```
+
+Other distributions need the equivalent GTK 3, WebKitGTK 4.1, Ayatana
+AppIndicator and librsvg packages. Your desktop environment must support a
+notification-area icon for Orpheus to continue running after its window closes.
+
 ### macOS
 
-```bash
-brew install collectif-pixel/tap/orpheus
-```
-
-### Linux / macOS (universal script)
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/collectif-pixel/orpheus/main/scripts/install.sh | bash
-```
-
-> **Note:** Linux requires `playerctl` for media detection. Install it with your package manager (`apt install playerctl`, `pacman -S playerctl`, etc.)
-
-### Windows (experimental)
-
-> **Warning:** Windows support is experimental. You may encounter issues with Windows Defender blocking the binary or compatibility problems on ARM64 devices.
+Download the DMG for Apple Silicon (`macos-arm64-Orpheus.dmg`) or Intel
+(`macos-x64-Orpheus.dmg`), open it and install Orpheus. macOS 14 or later is
+required. The application is not currently signed or notarized, so macOS may
+block it; review the warning in Privacy & Security before allowing it to open.
+Media detection requires `media-control`, which can be installed with
+[Homebrew](https://brew.sh/):
 
 ```bash
-irm https://raw.githubusercontent.com/collectif-pixel/orpheus/main/scripts/install.ps1 | iex
+brew install media-control
 ```
 
 ## Usage
 
-```bash
-# Start server (background)
-orpheus start
+1. Launch Orpheus and start playing music. The server starts automatically.
+2. Copy the URL shown next to the server button and add it as a **Browser
+   Source** in OBS. The default is `http://localhost:4242/now-playing`.
+3. Use the interface to start or stop the server, change its port, manage
+   themes, or enable and disable the startup and exit animations. Stop the
+   server before changing its port.
 
-# Start with custom port
-orpheus start --port 8080
+Closing the window keeps Orpheus running in the notification area. Use its
+menu to reopen the interface, start or stop the server, copy the OBS URL, or
+quit Orpheus. If the notification icon is unavailable, Orpheus warns you and
+closing the window quits the application instead.
 
-# Keep terminal open
-orpheus start --foreground
-
-# Check status
-orpheus status
-
-# Stop server
-orpheus stop
-
-# Show current track
-orpheus now
-```
-
-Then add `http://localhost:4242/now-playing` as a Browser Source in OBS.
+The optional CLI builds are also available on the releases page; run
+`orpheus --help` to see their commands.
 
 ## Themes
 
-```bash
-# Browse & install from marketplace
-orpheus search
-
-# List installed themes
-orpheus themes
-
-# Install from GitHub
-orpheus add @roseratugo/colorz
-
-# Switch theme
-orpheus use @roseratugo/colorz
-
-# Update a theme
-orpheus update @roseratugo/colorz
-
-# Update all themes
-orpheus update
-
-# Remove theme
-orpheus remove @roseratugo/colorz
-```
+Browse the catalog in the desktop interface, or install a GitHub theme using
+`@owner/repository`. You can select, update and remove installed themes there.
 
 ### Create a Theme
 
@@ -115,13 +100,45 @@ A theme is a single `theme.html` file that connects to the SSE endpoint:
   <script>
     const es = new EventSource('/api/stream');
     es.addEventListener('track', (e) => {
-      const { title, artist, artwork } = JSON.parse(e.data);
-      document.getElementById('track').innerHTML = `${artist} - ${title}`;
+      const { title, artist } = JSON.parse(e.data);
+      document.getElementById('track').textContent = `${artist} - ${title}`;
     });
   </script>
 </body>
 </html>
 ```
+
+Orpheus provides default startup and Exit animations. Themes can replace
+them by handling the `orpheus:start` and `orpheus:stop` window events and
+calling `preventDefault()`:
+
+Users can disable either animation in the desktop interface. When disabled,
+the corresponding event is not sent to themes; disabling the Exit animation
+clears the overlay immediately. Animations implemented independently by a theme
+(such as track transitions) are not affected.
+
+```javascript
+window.addEventListener('orpheus:start', (event) => {
+  event.preventDefault();
+  document.querySelector('.container').animate(
+    [{ opacity: 0 }, { opacity: 1 }],
+    { duration: 400 },
+  );
+});
+
+window.addEventListener('orpheus:stop', (event) => {
+  event.preventDefault();
+  const animation = document.querySelector('.container').animate(
+    [{ opacity: 1 }, { opacity: 0 }],
+    { duration: 1000 },
+  );
+  event.detail.waitUntil(animation.finished);
+});
+```
+
+The default Exit lasts two seconds. Orpheus clears the overlay after a custom
+stop animation finishes, or after one second if no promise is provided. Custom
+animations are limited to ten seconds.
 
 ### Publish to Marketplace
 
@@ -140,11 +157,17 @@ A theme is a single `theme.html` file that connects to the SSE endpoint:
 ## Development
 
 ```bash
-git clone https://github.com/collectif-pixel/orpheus
+git clone https://github.com/Tiakin/orpheus.git
 cd orpheus
 bun install
-bun run dev
+bunx electrobun sync
+bun run desktop:dev
 ```
+
+Use `bun run check` for TypeScript checks and `bun run desktop:build` for a
+stable desktop build on the current platform. Windows also needs Inno Setup 6
+to create the single-file installer with
+`powershell -File scripts/build-windows-installer.ps1`.
 
 ## License
 

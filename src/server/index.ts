@@ -7,6 +7,7 @@ import { defaultTheme } from "../themes/default";
 import { SSE_KEEP_ALIVE_MS, VERSION } from "../core/constants";
 import { logger } from "../core/logger";
 import type { NowPlayingData } from "../core/types";
+import { addThemeLifecycleScript } from "./theme-lifecycle";
 
 const sseClients = new Set<WritableStreamDefaultWriter<Uint8Array>>();
 const themeClients = new Map<WritableStreamDefaultWriter<Uint8Array>, string | null>();
@@ -41,9 +42,16 @@ function corsHeaders(): Record<string, string> {
 // In-memory cache for custom theme files
 const themeCache = new Map<string, { content: string; mtime: number }>();
 
-function themeState(pinnedTheme: string | null): { theme: string; revision: number; server: string } {
-  const theme = pinnedTheme || loadConfig().currentTheme;
-  return { theme, revision: themeRevisions.get(theme) || 0, server: serverInstance };
+function themeState(pinnedTheme: string | null) {
+  const config = loadConfig();
+  const theme = pinnedTheme || config.currentTheme;
+  return {
+    theme,
+    revision: themeRevisions.get(theme) || 0,
+    server: serverInstance,
+    startAnimation: config.startAnimation,
+    stopAnimation: config.stopAnimation,
+  };
 }
 
 function sendThemeState(writer: WritableStreamDefaultWriter<Uint8Array>, pinnedTheme: string | null): void {
@@ -57,31 +65,6 @@ export function notifyThemeChanged(updatedTheme?: string): void {
     themeRevisions.set(updatedTheme, (themeRevisions.get(updatedTheme) || 0) + 1);
   }
   for (const [writer, pinnedTheme] of themeClients) sendThemeState(writer, pinnedTheme);
-}
-
-function addThemeReloadScript(content: string, theme: string): string {
-  const state = JSON.stringify({ theme, revision: themeRevisions.get(theme) || 0, server: serverInstance })
-    .replaceAll("<", String.raw`\u003c`);
-  const script = `<script>
-    (() => {
-      const initial = ${state};
-      const stream = new EventSource('/api/theme-stream' + location.search);
-      stream.addEventListener('theme', (event) => {
-        try {
-          const current = JSON.parse(event.data);
-          if (current.theme !== initial.theme || current.revision !== initial.revision || current.server !== initial.server) {
-            stream.close();
-            location.reload();
-          }
-        } catch (error) {
-          console.error('Failed to process theme update:', error);
-        }
-      });
-    })();
-  </script>`;
-  if (/<\/head\s*>/i.test(content)) return content.replace(/<\/head\s*>/i, () => `${script}</head>`);
-  if (/<\/body\s*>/i.test(content)) return content.replace(/<\/body\s*>/i, () => `${script}</body>`);
-  return content + script;
 }
 
 function loadThemeFile(themePath: string): string | null {
@@ -188,7 +171,7 @@ async function handleRequest(req: Request): Promise<Response> {
       return new Response(`Theme "${themeName}" not found`, { status: 404 });
     }
 
-    return new Response(addThemeReloadScript(content, themeName), {
+    return new Response(addThemeLifecycleScript(content, themeState(themeName)), {
       headers: {
         "Content-Type": "text/html; charset=utf-8",
         "Cache-Control": "no-store",
@@ -206,37 +189,75 @@ async function handleRequest(req: Request): Promise<Response> {
 
 let port = 4242;
 let runningServer: { stop(closeActiveConnections?: boolean): void } | null = null;
+let stoppingServer: Promise<void> | null = null;
 
-function gracefulShutdown(): void {
+async function gracefulShutdown(): Promise<void> {
   logger.shutdown();
   // Force exit after 5 seconds if graceful shutdown hangs
   const forceTimeout = setTimeout(() => process.exit(1), 5000);
   forceTimeout.unref?.();
 
-  stopServer();
-  cleanupPid();
-  process.exit(0);
+  try {
+    await stopServer();
+    cleanupPid();
+    process.exit(0);
+  } catch (error) {
+    console.error("[Orpheus] Failed to stop server:", error);
+    process.exit(1);
+  }
 }
 
-export function stopServer(): void {
+export function stopServer(): Promise<void> {
+  if (stoppingServer) return stoppingServer;
+  stoppingServer = stopServerInternal().finally(() => {
+    stoppingServer = null;
+  });
+  return stoppingServer;
+}
+
+async function stopServerInternal(): Promise<void> {
+  runningServer?.stop(false);
   for (const timer of sseTimers) clearInterval(timer);
   sseTimers.clear();
-  for (const writer of sseClients) {
-    writer.close().catch(() => {});
+  if (runningServer && themeClients.size > 0) {
+    const message = encoder.encode("event: stop\ndata: {}\n\n");
+    const results = await settleStreams([...themeClients.keys()].map((writer) => writer.write(message)));
+    if (results === null) console.warn("[Orpheus] Timed out notifying overlays of shutdown.");
+    else if (results.some((result) => result.status === "rejected")) {
+      console.warn("[Orpheus] Could not notify every overlay of shutdown.");
+    }
   }
+  const closes = [
+    ...[...sseClients].map((writer) => writer.close()),
+    ...[...themeClients.keys()].map((writer) => writer.close()),
+  ];
   sseClients.clear();
-  for (const writer of themeClients.keys()) {
-    writer.close().catch(() => {});
-  }
   themeClients.clear();
-  runningServer?.stop(true);
+  const closed = await settleStreams(closes);
+  if (closed === null) {
+    console.warn("[Orpheus] Timed out closing overlay connections.");
+    runningServer?.stop(true);
+  } else if (closed.some((result) => result.status === "rejected")) {
+    console.warn("[Orpheus] Could not close every overlay connection cleanly.");
+  }
   runningServer = null;
   mediaDetector.stop();
   process.off("SIGTERM", gracefulShutdown);
   process.off("SIGINT", gracefulShutdown);
 }
 
+async function settleStreams(operations: Promise<void>[]): Promise<PromiseSettledResult<void>[] | null> {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  const results = await Promise.race([
+    Promise.allSettled(operations),
+    new Promise<null>((resolve) => { timeout = setTimeout(() => resolve(null), 500); }),
+  ]);
+  if (timeout) clearTimeout(timeout);
+  return results;
+}
+
 export async function startServer(serverPort: number, options: { handleSignals?: boolean } = {}): Promise<void> {
+  if (stoppingServer) await stoppingServer;
   if (runningServer) throw new Error("Orpheus server is already running");
   port = serverPort;
   serverInstance = crypto.randomUUID();
@@ -250,7 +271,7 @@ export async function startServer(serverPort: number, options: { handleSignals?:
     await mediaDetector.start();
     await mediaDetector.getNowPlaying();
   } catch (err: unknown) {
-    stopServer();
+    await stopServer();
     if (err instanceof Error && ((err as NodeJS.ErrnoException).code === "EADDRINUSE" || err.message.includes("address already in use"))) {
       const error = new Error(`Port ${port} is already in use`) as NodeJS.ErrnoException;
       error.code = "EADDRINUSE";

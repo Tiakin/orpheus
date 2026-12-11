@@ -36,6 +36,8 @@ const DEFAULT_CONFIG: OrpheusConfig = {
   configVersion: CURRENT_CONFIG_VERSION,
   port: DEFAULT_PORT,
   currentTheme: "default",
+  startAnimation: true,
+  stopAnimation: true,
   themes: {},
 };
 

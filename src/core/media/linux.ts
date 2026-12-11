@@ -9,6 +9,9 @@ export class LinuxMediaDetector extends MediaDetector {
   private followProcess: Subprocess | null = null;
 
   async start(): Promise<void> {
+    if (!Bun.which("playerctl")) {
+      throw new Error("playerctl not found. Install it with your package manager to enable media detection.");
+    }
     const hasFollow = await this.checkPlayerctlFollow();
     if (hasFollow) {
       this.startFollowMode();

@@ -4,6 +4,15 @@ import type { NowPlayingData, MediaControlResponse } from "../types";
 
 const FALLBACK_TIMEOUT_MS = 2000;
 
+function mediaControlPath(): string {
+  const executable = Bun.which("media-control")
+    ?? Bun.which("media-control", { PATH: "/opt/homebrew/bin:/usr/local/bin" });
+  if (!executable) {
+    throw new Error("media-control not found. Install it with: brew install media-control");
+  }
+  return executable;
+}
+
 export class MacOSMediaDetector extends MediaDetector {
   private process: Subprocess | null = null;
   private pendingTrack: NowPlayingData | null = null;
@@ -12,7 +21,7 @@ export class MacOSMediaDetector extends MediaDetector {
   async start(): Promise<void> {
     if (this.process) return;
 
-    this.process = spawn(["media-control", "stream"], {
+    this.process = spawn([mediaControlPath(), "stream"], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -144,7 +153,7 @@ export class MacOSMediaDetector extends MediaDetector {
   }
 
   async getNowPlaying(): Promise<NowPlayingData | null> {
-    const proc = spawn(["media-control", "get"], { stdout: "pipe" });
+    const proc = spawn([mediaControlPath(), "get"], { stdout: "pipe" });
     const output = await new Response(proc.stdout).text();
     await proc.exited;
 

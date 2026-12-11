@@ -16,6 +16,7 @@ let running = false;
 let busy = false;
 let lastError: string | null = null;
 let quitting = false;
+let startingServer: Promise<void> | null = null;
 let windowsIcon: Pointer | null = null;
 const themeUpdates = new Map<string, ThemeUpdate>();
 const checkVersions = new Map<string, number>();
@@ -84,6 +85,8 @@ function status(): DesktopStatus {
     busy,
     port: config.port,
     currentTheme: config.currentTheme,
+    startAnimation: config.startAnimation,
+    stopAnimation: config.stopAnimation,
     themes: ["default", ...themes],
     themeDetails: themes.map(getInstalledThemeDetails),
     themeUpdates: Object.fromEntries(themeUpdates),
@@ -93,17 +96,28 @@ function status(): DesktopStatus {
   };
 }
 
-function releaseServer(): void {
-  if (!running) return;
-  stopServer();
+function obsUrl(): string {
+  return `http://localhost:${loadConfig().port}/now-playing`;
+}
+
+async function releaseServer(): Promise<void> {
+  await stopServer();
   running = false;
   if (readPid() === process.pid) cleanupPid();
 }
 
 async function performAction(action: DesktopAction, value?: string): Promise<void> {
   if (action === "quit") {
+    if (quitting) return;
     quitting = true;
-    releaseServer();
+    if (startingServer) {
+      try {
+        await startingServer;
+      } catch (error) {
+        console.error("[Orpheus] Server startup failed while quitting:", error);
+      }
+    }
+    await releaseServer();
     Utils.quit();
     return;
   }
@@ -117,22 +131,28 @@ async function performAction(action: DesktopAction, value?: string): Promise<voi
         if (daemon.running) throw new Error(`Another Orpheus server is already running (PID ${daemon.pid}). Stop it before starting this application.`);
         const port = loadConfig().port;
         if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("The configured port must be between 1 and 65535.");
-        await startServer(port, { handleSignals: false });
-        if (quitting) {
-          stopServer();
-          break;
-        }
+        const startup = startServer(port, { handleSignals: false });
+        startingServer = startup;
         try {
-          writePid(process.pid);
-        } catch (error) {
-          stopServer();
-          throw error;
+          await startup;
+          if (quitting) {
+            await stopServer();
+            break;
+          }
+          try {
+            writePid(process.pid);
+          } catch (error) {
+            await stopServer();
+            throw error;
+          }
+          running = true;
+        } finally {
+          if (startingServer === startup) startingServer = null;
         }
-        running = true;
         break;
       }
       case "stop":
-        releaseServer();
+        await releaseServer();
         break;
       case "select": {
         if (!value) throw new Error("Choose a theme.");
@@ -168,8 +188,21 @@ async function performAction(action: DesktopAction, value?: string): Promise<voi
         saveConfig(config);
         break;
       }
+      case "start-animation":
+      case "stop-animation": {
+        if (value !== "true" && value !== "false") throw new Error("Choose whether the animation is enabled.");
+        const config = loadConfig();
+        if (action === "start-animation") config.startAnimation = value === "true";
+        else config.stopAnimation = value === "true";
+        saveConfig(config);
+        notifyThemeChanged();
+        break;
+      }
+      case "open-url":
+        if (!Utils.openExternal(obsUrl())) throw new Error("Could not open the OBS URL in your browser.");
+        break;
       case "copy":
-        Utils.clipboardWriteText(`http://localhost:${loadConfig().port}/now-playing`);
+        Utils.clipboardWriteText(obsUrl());
         break;
       default:
         throw new Error(`Unknown action: ${String(action)}`);
@@ -252,9 +285,13 @@ tray.on("tray-clicked", (event: unknown) => {
 });
 
 Electrobun.events.on("reopen", openWindow);
-Electrobun.events.on("before-quit", () => {
+Electrobun.events.on("before-quit", (event) => {
+  if (!quitting && (running || startingServer)) {
+    event.response = { allow: false };
+    void runAction("quit");
+    return;
+  }
   quitting = true;
-  releaseServer();
 });
 process.on("SIGINT", () => void runAction("quit"));
 process.on("SIGTERM", () => void runAction("quit"));

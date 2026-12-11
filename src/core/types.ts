@@ -27,6 +27,8 @@ export interface OrpheusConfig {
   configVersion: number;
   port: number;
   currentTheme: string;
+  startAnimation: boolean;
+  stopAnimation: boolean;
   themes: Record<string, ThemeConfig>;
 }
 

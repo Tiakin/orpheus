@@ -1,5 +1,5 @@
 import { Electroview } from "electrobun/view";
-import { createElement, ChevronDown, Download, RefreshCw, Trash, X } from "lucide";
+import { createElement, ChevronDown, Clipboard, Download, ExternalLink, RefreshCw, Trash, X } from "lucide";
 import type { MarketplaceTheme } from "../core/theme-manager";
 import type { DesktopAction, DesktopRPC, DesktopStatus } from "./rpc";
 
@@ -21,6 +21,8 @@ const catalogError = element<HTMLParagraphElement>("catalog-error");
 const toggle = element<HTMLButtonElement>("toggle");
 const themeList = element<HTMLUListElement>("themes");
 const portInput = element<HTMLInputElement>("port");
+const startAnimation = element<HTMLInputElement>("start-animation");
+const stopAnimation = element<HTMLInputElement>("stop-animation");
 let current: DesktopStatus | null = null;
 let catalog: MarketplaceTheme[] = [];
 let working = false;
@@ -40,6 +42,8 @@ function showError(message: string | null): void {
 
 dismissError.append(createElement(X, { "aria-hidden": "true" }));
 dismissError.addEventListener("click", () => showError(null));
+element("open-url").append(createElement(ExternalLink, { class: "action-icon", "aria-hidden": "true" }));
+element("copy").append(createElement(Clipboard, { class: "action-icon", "aria-hidden": "true" }));
 
 function iconButton(label: string, icon: "download" | "refresh" | "trash", onClick: () => void, available = false): HTMLButtonElement {
   const button = document.createElement("button");
@@ -176,6 +180,11 @@ async function refresh(): Promise<void> {
       toggle.textContent = "Start server";
     }
     toggle.disabled = working || state.busy;
+    startAnimation.disabled = stopAnimation.disabled = working || state.busy;
+    if (!working) {
+      startAnimation.checked = state.startAnimation;
+      stopAnimation.checked = state.stopAnimation;
+    }
     element("url").textContent = `http://localhost:${state.port}/now-playing`;
     element("track").textContent = state.track ? `${state.track.artist} - ${state.track.title}` : "No track detected";
     trayWarning.hidden = state.trayAvailable;
@@ -206,6 +215,7 @@ async function checkUpdate(name: string): Promise<void> {
 async function action(name: DesktopAction, value?: string): Promise<boolean> {
   if (working) return false;
   working = true;
+  startAnimation.disabled = stopAnimation.disabled = true;
   showError(null);
   renderThemes();
   try {
@@ -237,6 +247,9 @@ async function loadCatalog(): Promise<void> {
 }
 
 toggle.addEventListener("click", () => void action(current?.running ? "stop" : "start"));
+startAnimation.addEventListener("change", () => void action("start-animation", String(startAnimation.checked)));
+stopAnimation.addEventListener("change", () => void action("stop-animation", String(stopAnimation.checked)));
+element("open-url").addEventListener("click", () => void action("open-url"));
 element("copy").addEventListener("click", () => void action("copy"));
 element("quit").addEventListener("click", () => void action("quit"));
 element<HTMLFormElement>("port-form").addEventListener("submit", (event) => {

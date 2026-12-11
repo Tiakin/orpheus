@@ -2,7 +2,7 @@ import type { RPCSchema } from "electrobun/view";
 import type { InstalledThemeDetails, MarketplaceTheme } from "../core/theme-manager";
 import type { NowPlayingData } from "../core/types";
 
-export type DesktopAction = "start" | "stop" | "select" | "install" | "update" | "remove" | "port" | "copy" | "quit";
+export type DesktopAction = "start" | "stop" | "select" | "install" | "update" | "remove" | "port" | "start-animation" | "stop-animation" | "open-url" | "copy" | "quit";
 
 export interface ThemeUpdate {
   state: "checking" | "available" | "current" | "unknown" | "error";
@@ -14,6 +14,8 @@ export interface DesktopStatus {
   busy: boolean;
   port: number;
   currentTheme: string;
+  startAnimation: boolean;
+  stopAnimation: boolean;
   themes: string[];
   themeDetails: InstalledThemeDetails[];
   themeUpdates: Record<string, ThemeUpdate>;

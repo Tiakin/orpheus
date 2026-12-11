@@ -80,21 +80,43 @@ function Get-Artwork($mediaProps) {
 
 function Get-TimelineInfo($session, $playbackInfo) {
   $timeline = $session.GetTimelineProperties()
-  $duration = [Math]::Max(0, ($timeline.EndTime - $timeline.StartTime).TotalSeconds)
-  $elapsed = [Math]::Max(0, ($timeline.Position - $timeline.StartTime).TotalSeconds)
+  $duration = [Math]::Max(0.0, ($timeline.EndTime - $timeline.StartTime).TotalSeconds)
+  $elapsed = [Math]::Max(0.0, ($timeline.Position - $timeline.StartTime).TotalSeconds)
   if ($playbackInfo.PlaybackStatus -eq 'Playing' -and $timeline.LastUpdatedTime.Year -ge 2000) {
     $rate = if ($null -ne $playbackInfo.PlaybackRate) { [double]$playbackInfo.PlaybackRate } else { 1.0 }
-    $elapsed += [Math]::Max(0, ([DateTimeOffset]::UtcNow - $timeline.LastUpdatedTime).TotalSeconds) * $rate
+    $elapsed += [Math]::Max(0.0, ([DateTimeOffset]::UtcNow - $timeline.LastUpdatedTime).TotalSeconds) * $rate
   }
   if ($duration -gt 0) { $elapsed = [Math]::Min($elapsed, $duration) }
-  return @{ duration = $duration; elapsedTime = [Math]::Max(0, $elapsed) }
+  return @{ duration = $duration; elapsedTime = [Math]::Max(0.0, $elapsed) }
 }
 `;
 
 const STREAM_SCRIPT = `${PS_INIT}
 $lastTrackKey = $null
+$lastArtwork = $null
+$artworkRefreshUntil = [DateTime]::MinValue
 $sessionManager = $null
 $lastMediaError = $null
+
+function Get-ChangedArtwork($trackKey, $mediaProps) {
+  $now = [DateTime]::UtcNow
+  if ($trackKey -cne $script:lastTrackKey) {
+    $script:lastTrackKey = $trackKey
+    $script:lastArtwork = $null
+    $script:artworkRefreshUntil = $now.AddMilliseconds(2000)
+  }
+  if ($now -ge $script:artworkRefreshUntil) {
+    return $null
+  }
+
+  $artwork = Get-Artwork $mediaProps
+  if ($artwork -and $artwork -cne $script:lastArtwork) {
+    $script:lastArtwork = $artwork
+    return $artwork
+  }
+  return $null
+}
+
 function Get-MediaInfo {
   try {
     if ($null -eq $script:sessionManager) {
@@ -109,6 +131,7 @@ function Get-MediaInfo {
     if ($null -eq $session) {
       $script:lastMediaError = $null
       $script:lastTrackKey = $null
+      $script:lastArtwork = $null
       return $null
     }
 
@@ -117,11 +140,7 @@ function Get-MediaInfo {
     $timeline = Get-TimelineInfo $session $playbackInfo
     $script:lastMediaError = $null
     $trackKey = @($session.SourceAppUserModelId, $mediaProps.Title, $mediaProps.Artist, $mediaProps.AlbumTitle) -join "\`t"
-    $artwork = $null
-    if ($trackKey -ne $script:lastTrackKey) {
-      $artwork = Get-Artwork $mediaProps
-      $script:lastTrackKey = if ($artwork) { $trackKey } else { $null }
-    }
+    $artwork = Get-ChangedArtwork $trackKey $mediaProps
 
     @{
       title = $mediaProps.Title
@@ -148,7 +167,8 @@ while ($true) {
   if ($null -ne $info) {
     $info | ConvertTo-Json -Compress
   }
-  Start-Sleep -Milliseconds 1000
+  $delay = if ($null -ne $script:lastTrackKey -and [DateTime]::UtcNow -lt $script:artworkRefreshUntil) { 200 } else { 500 }
+  Start-Sleep -Milliseconds $delay
 }
 `;
 

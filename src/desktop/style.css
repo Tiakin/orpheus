@@ -23,9 +23,78 @@ h2 {
   font-size: 17px;
   margin: 0 0 12px;
 }
-small {
-  color: #a6a8bc;
-  font-size: 12px;
+.animation-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  margin-top: 16px;
+}
+.animation-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+.animation-option input {
+  appearance: none;
+  position: relative;
+  flex: 0 0 40px;
+  width: 40px;
+  height: 20px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: #55566a;
+  cursor: pointer;
+  transition: background-color 0.2s ease;
+}
+.animation-option input::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #171821;
+  transition: transform 0.2s ease;
+}
+.animation-option input:checked {
+  background: #9c7af2;
+}
+.animation-option input:checked::after {
+  transform: translateX(20px);
+}
+.animation-option input:focus-visible {
+  outline: 2px solid #c9b7ff;
+  outline-offset: 3px;
+}
+.animation-option input:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+@media (prefers-reduced-motion: reduce) {
+  .animation-option input,
+  .animation-option input::after {
+    transition: none;
+  }
+}
+@media (forced-colors: active) {
+  .animation-option input {
+    border: 1px solid ButtonText;
+    background: Canvas;
+  }
+  .animation-option input::after {
+    background: ButtonText;
+  }
+  .animation-option input:checked {
+    background: Highlight;
+    border-color: Highlight;
+  }
+  .animation-option input:checked::after {
+    background: HighlightText;
+  }
 }
 section {
   border-bottom: 1px solid #393a4b;
@@ -34,6 +103,17 @@ section {
 }
 .row {
   margin: 12px 0;
+}
+.obs-address {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.obs-address code {
+  min-width: 0;
+  font-size: 15px;
 }
 button,
 input,
@@ -203,7 +283,20 @@ button.icon {
   color: #d7d6e0;
   border-color: #55566a;
 }
-.theme-icon {
+.obs-address button.icon {
+  border: 0;
+  color: #b6b7c8;
+}
+.obs-address button.icon:hover {
+  background: #ffffff12;
+  color: #f4f4fa;
+}
+.obs-address button.icon:focus-visible {
+  outline: 2px solid #c9b7ff;
+  outline-offset: 2px;
+}
+.theme-icon,
+.action-icon {
   display: block;
   width: 18px;
   height: 18px;
