@@ -8,6 +8,7 @@ import { mediaDetector } from "../core/media";
 import { checkThemeUpdate, getInstalledThemeDetails, installTheme, listInstalledThemes, listMarketplaceThemes, removeTheme, selectTheme } from "../core/theme-manager";
 import { notifyThemeChanged, startServer, stopServer } from "../server";
 import type { DesktopAction, DesktopRPC, DesktopStatus, ThemeUpdate } from "./rpc";
+import { acquireSingleInstance } from "./single-instance";
 
 setConfigDir(join(Utils.paths.userData, ".orpheus"));
 
@@ -18,6 +19,7 @@ let lastError: string | null = null;
 let quitting = false;
 let startingServer: Promise<void> | null = null;
 let windowsIcon: Pointer | null = null;
+let tray: Tray;
 const themeUpdates = new Map<string, ThemeUpdate>();
 const checkVersions = new Map<string, number>();
 
@@ -227,6 +229,7 @@ async function runAction(action: DesktopAction, value?: string): Promise<{ error
 
 function openWindow(): void {
   if (window) {
+    if (window.isMinimized()) window.unminimize();
     window.show();
     window.activate();
     return;
@@ -259,9 +262,6 @@ function openWindow(): void {
   });
 }
 
-const trayImage = process.platform === "win32" ? join(RESOURCES_FOLDER, "app.ico") : "views://assets/icon.png";
-const tray = new Tray({ title: "Orpheus", image: trayImage, template: false, width: 32, height: 32 });
-
 function updateMenu(): void {
   tray.setMenu([
     { type: "normal", label: "Open Orpheus", action: "open" },
@@ -272,33 +272,53 @@ function updateMenu(): void {
   ]);
 }
 
-updateMenu();
-tray.on("tray-clicked", (event: unknown) => {
-  const action = (event as { data: { action: string } }).data.action;
-  if (action === "open" || !action) {
-    openWindow();
-  } else if (action === "start" || action === "stop" || action === "copy" || action === "quit") {
-    void runAction(action).then(({ error }) => {
-      if (error) void Utils.showMessageBox({ type: "error", title: "Orpheus", message: error });
-    });
+async function main(): Promise<void> {
+  if (process.platform === "win32") {
+    try {
+      if (!await acquireSingleInstance(Utils.paths.userData, openWindow)) {
+        Utils.quit();
+        return;
+      }
+    } catch (error) {
+      console.error("[Orpheus] Could not activate the existing application:", error);
+      await Utils.showMessageBox({ type: "error", title: "Orpheus", message: `Could not launch Orpheus: ${error instanceof Error ? error.message : String(error)}` });
+      Utils.quit(1);
+      return;
+    }
   }
-});
 
-Electrobun.events.on("reopen", openWindow);
-Electrobun.events.on("before-quit", (event) => {
-  if (!quitting && (running || startingServer)) {
-    event.response = { allow: false };
-    void runAction("quit");
-    return;
+  const trayImage = process.platform === "win32" ? join(RESOURCES_FOLDER, "app.ico") : "views://assets/icon.png";
+  tray = new Tray({ title: "Orpheus", image: trayImage, template: false, width: 32, height: 32 });
+  updateMenu();
+  tray.on("tray-clicked", (event: unknown) => {
+    const action = (event as { data: { action: string } }).data.action;
+    if (action === "open" || !action) {
+      openWindow();
+    } else if (action === "start" || action === "stop" || action === "copy" || action === "quit") {
+      void runAction(action).then(({ error }) => {
+        if (error) void Utils.showMessageBox({ type: "error", title: "Orpheus", message: error });
+      });
+    }
+  });
+
+  Electrobun.events.on("reopen", openWindow);
+  Electrobun.events.on("before-quit", (event) => {
+    if (!quitting && (running || startingServer)) {
+      event.response = { allow: false };
+      void runAction("quit");
+      return;
+    }
+    quitting = true;
+  });
+  process.on("SIGINT", () => void runAction("quit"));
+  process.on("SIGTERM", () => void runAction("quit"));
+
+  await refreshThemeUpdate(loadConfig().currentTheme);
+  openWindow();
+  if (!tray.visible) {
+    void Utils.showMessageBox({ type: "warning", title: "Orpheus", message: "The notification icon is unavailable. Closing the window will quit Orpheus." });
   }
-  quitting = true;
-});
-process.on("SIGINT", () => void runAction("quit"));
-process.on("SIGTERM", () => void runAction("quit"));
-
-await refreshThemeUpdate(loadConfig().currentTheme);
-openWindow();
-if (!tray.visible) {
-  void Utils.showMessageBox({ type: "warning", title: "Orpheus", message: "The notification icon is unavailable. Closing the window will quit Orpheus." });
+  await runAction("start");
 }
-await runAction("start");
+
+await main();
