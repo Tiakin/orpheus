@@ -3,11 +3,13 @@ import { RESOURCES_FOLDER } from "electrobun/main/paths";
 import { dlopen, FFIType, type Pointer } from "bun:ffi";
 import { join } from "node:path";
 import { loadConfig, saveConfig, setConfigDir } from "../core/config";
+import { VERSION } from "../core/constants";
 import { cleanupPid, isDaemonRunning, readPid, writePid } from "../core/daemon";
 import { mediaDetector } from "../core/media";
 import { checkThemeUpdate, getInstalledThemeDetails, installTheme, listInstalledThemes, listMarketplaceThemes, removeTheme, selectTheme } from "../core/theme-manager";
 import { notifyThemeChanged, startServer, stopServer } from "../server";
 import type { DesktopAction, DesktopRPC, DesktopStatus, ThemeUpdate } from "./rpc";
+import { setMediaSourcePolicy, updateBlockedNames } from "./media-sources";
 import { acquireSingleInstance } from "./single-instance";
 
 setConfigDir(join(Utils.paths.userData, ".orpheus"));
@@ -82,6 +84,8 @@ function setWindowsWindowIcon(created: BrowserWindow): void {
 function status(): DesktopStatus {
   const config = loadConfig();
   const themes = listInstalledThemes().filter((theme) => theme !== "default");
+  const mediaSources = running ? mediaDetector.getSources().map(({ track, ...source }) => ({ ...source, playing: track.playing })) : [];
+  if (updateBlockedNames(config.mediaFilter.blacklist, mediaSources)) saveConfig(config);
   return {
     running,
     busy,
@@ -94,6 +98,9 @@ function status(): DesktopStatus {
     themeUpdates: Object.fromEntries(themeUpdates),
     trayAvailable: tray.visible,
     track: running ? mediaDetector.getCurrentTrack() : null,
+    mediaFilter: config.mediaFilter,
+    mediaSources,
+    mediaPlatform: process.platform,
     error: lastError,
   };
 }
@@ -200,6 +207,29 @@ async function performAction(action: DesktopAction, value?: string): Promise<voi
         notifyThemeChanged();
         break;
       }
+      case "media-whitelist": {
+        if (value !== "true" && value !== "false") throw new Error("Choose whether the allowlist is enabled.");
+        const config = loadConfig();
+        config.mediaFilter.whitelistEnabled = value === "true";
+        saveConfig(config);
+        mediaDetector.setFilter(config.mediaFilter);
+        break;
+      }
+      case "media-policy": {
+        if (!value) throw new Error("Choose a media source.");
+        const input: unknown = JSON.parse(value);
+        if (!input || typeof input !== "object" || !("id" in input) || !("policy" in input)
+          || typeof input.id !== "string" || !input.id
+          || (input.policy !== "whitelist" && input.policy !== "blacklist" && input.policy !== "neutral")) {
+          throw new Error("Invalid media source policy.");
+        }
+        const config = loadConfig();
+        const sources = running ? mediaDetector.getSources() : [];
+        setMediaSourcePolicy(config.mediaFilter, sources, input.id, input.policy);
+        saveConfig(config);
+        mediaDetector.setFilter(config.mediaFilter);
+        break;
+      }
       case "open-url":
         if (!Utils.openExternal(obsUrl())) throw new Error("Could not open the OBS URL in your browser.");
         break;
@@ -249,7 +279,7 @@ function openWindow(): void {
     },
   });
   const created = new BrowserWindow({
-    title: "Orpheus",
+    title: `Orpheus v${VERSION}`,
     url: "views://mainview/index.html",
     frame: { width: 900, height: 720 },
     rpc,

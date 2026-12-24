@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { APP_IDENTIFIER, DEFAULT_PORT } from "./constants";
 import { logger } from "./logger";
-import type { OrpheusConfig } from "./types";
+import type { BlockedMediaSource, MediaFilter, OrpheusConfig } from "./types";
 
 function defaultConfigDir(): string {
   const home = homedir();
@@ -30,7 +30,7 @@ function defaultConfigDir(): string {
 
 let configDir = defaultConfigDir();
 
-const CURRENT_CONFIG_VERSION = 1;
+const CURRENT_CONFIG_VERSION = 2;
 
 const DEFAULT_CONFIG: OrpheusConfig = {
   configVersion: CURRENT_CONFIG_VERSION,
@@ -38,17 +38,27 @@ const DEFAULT_CONFIG: OrpheusConfig = {
   currentTheme: "default",
   startAnimation: true,
   stopAnimation: true,
+  mediaFilter: { whitelistEnabled: false, whitelist: [], blacklist: [] },
   themes: {},
 };
 
-function migrateConfig(config: Partial<OrpheusConfig>): OrpheusConfig {
+type LegacyConfig = Partial<Omit<OrpheusConfig, "mediaFilter">> & {
+  mediaFilter?: Partial<Omit<MediaFilter, "blacklist">> & { blacklist?: Array<string | BlockedMediaSource> };
+};
+
+export function migrateConfig(config: LegacyConfig): OrpheusConfig {
   const version = config.configVersion ?? 0;
-
-  if (version < CURRENT_CONFIG_VERSION) {
-    config.configVersion = CURRENT_CONFIG_VERSION;
-  }
-
-  return { ...DEFAULT_CONFIG, ...config };
+  return {
+    ...DEFAULT_CONFIG,
+    ...config,
+    configVersion: Math.max(version, CURRENT_CONFIG_VERSION),
+    mediaFilter: {
+      ...DEFAULT_CONFIG.mediaFilter,
+      ...config.mediaFilter,
+      blacklist: (config.mediaFilter?.blacklist ?? []).map((source) =>
+        typeof source === "string" ? { id: source, name: source } : source),
+    },
+  };
 }
 
 export function ensureConfigDir(): void {

@@ -99,6 +99,7 @@ export const defaultTheme = `<!DOCTYPE html>
 
     function updateUI(data) {
       if (!data) {
+        currentTrack = null;
         container.classList.remove('visible');
         return;
       }

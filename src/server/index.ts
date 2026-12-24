@@ -18,7 +18,7 @@ const SSE_RECONNECT_MS = 2000;
 const themeRevisions = new Map<string, number>();
 let serverInstance = "";
 
-function broadcast(data: NowPlayingData): void {
+function broadcast(data: NowPlayingData | null): void {
   if (sseClients.size === 0) return;
   const message = encoder.encode(`event: track\ndata: ${JSON.stringify(data)}\n\n`);
   for (const writer of sseClients) {
@@ -26,7 +26,7 @@ function broadcast(data: NowPlayingData): void {
   }
 }
 
-mediaDetector.on("track", (track: NowPlayingData) => broadcast(track));
+mediaDetector.on("track", (track: NowPlayingData | null) => broadcast(track));
 mediaDetector.on("error", (error: Error) => {
   logger.error(`Media detection error: ${error.message}`);
 });

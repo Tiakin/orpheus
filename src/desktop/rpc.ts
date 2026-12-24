@@ -1,8 +1,10 @@
 import type { RPCSchema } from "electrobun/view";
 import type { InstalledThemeDetails, MarketplaceTheme } from "../core/theme-manager";
-import type { NowPlayingData } from "../core/types";
+import type { MediaFilter, MediaSource, NowPlayingData } from "../core/types";
 
-export type DesktopAction = "start" | "stop" | "select" | "install" | "update" | "remove" | "port" | "start-animation" | "stop-animation" | "open-url" | "copy" | "quit";
+export type DesktopAction = "start" | "stop" | "select" | "install" | "update" | "remove" | "port" | "start-animation" | "stop-animation" | "media-whitelist" | "media-policy" | "open-url" | "copy" | "quit";
+
+export type DesktopMediaSource = Omit<MediaSource, "track"> & { playing: boolean };
 
 export interface ThemeUpdate {
   state: "checking" | "available" | "current" | "unknown" | "error";
@@ -21,6 +23,9 @@ export interface DesktopStatus {
   themeUpdates: Record<string, ThemeUpdate>;
   trayAvailable: boolean;
   track: NowPlayingData | null;
+  mediaFilter: MediaFilter;
+  mediaSources: DesktopMediaSource[];
+  mediaPlatform: NodeJS.Platform;
   error: string | null;
 }
 

@@ -96,7 +96,7 @@ export class MacOSMediaDetector extends MediaDetector {
 
       if (this.pendingTrack && this.isSameTrack(this.pendingTrack, track)) {
         this.mergeTrackData(this.pendingTrack, track);
-        if (this.isTrackComplete(this.pendingTrack)) {
+        if (this.isTrackComplete(this.pendingTrack) || (this.currentTrack && this.isSameTrack(this.currentTrack, track))) {
           this.emitTrack(this.pendingTrack);
         }
         return;
@@ -105,7 +105,7 @@ export class MacOSMediaDetector extends MediaDetector {
       if (this.currentTrack && this.isSameTrack(this.currentTrack, track)) {
         if (track.coverUrl && !this.currentTrack.coverUrl) {
           this.currentTrack.coverUrl = track.coverUrl;
-          this.emit("track", this.currentTrack);
+          this.emitTrack(this.currentTrack);
         }
       }
     } catch (error) {
@@ -120,7 +120,7 @@ export class MacOSMediaDetector extends MediaDetector {
   }
 
   private isSameTrack(a: NowPlayingData, b: NowPlayingData): boolean {
-    return a.title === b.title && a.artist === b.artist;
+    return a.title === b.title && a.artist === b.artist && a.bundleIdentifier === b.bundleIdentifier;
   }
 
   private isTrackComplete(track: NowPlayingData): boolean {
@@ -131,6 +131,8 @@ export class MacOSMediaDetector extends MediaDetector {
     if (source.coverUrl && !target.coverUrl) target.coverUrl = source.coverUrl;
     if (source.album && !target.album) target.album = source.album;
     if (source.duration && !target.duration) target.duration = source.duration;
+    target.playing = source.playing;
+    target.elapsedTime = source.elapsedTime;
   }
 
   private parseTrack(data: MediaControlResponse): NowPlayingData {
@@ -159,9 +161,13 @@ export class MacOSMediaDetector extends MediaDetector {
 
     try {
       const data: MediaControlResponse = JSON.parse(output.trim());
+      if (!data.title && !data.artist) {
+        this.updateSources([]);
+        return this.currentTrack;
+      }
       const track = this.parseTrack(data);
-      this.currentTrack = track;
-      return track;
+      this.emitTrack(track);
+      return this.currentTrack;
     } catch (error) {
       this.emit("error", error);
       return null;
@@ -177,5 +183,7 @@ export class MacOSMediaDetector extends MediaDetector {
       this.process.kill();
       this.process = null;
     }
+    this.pendingTrack = null;
+    this.clearSources();
   }
 }

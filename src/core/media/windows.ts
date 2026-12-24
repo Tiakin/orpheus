@@ -1,5 +1,5 @@
 import { spawn, type Subprocess } from "bun";
-import { MediaDetector } from "./index";
+import { MediaDetector, type DetectedSource } from "./index";
 import type { NowPlayingData } from "../types";
 
 interface WindowsMediaData {
@@ -7,11 +7,12 @@ interface WindowsMediaData {
   artist?: string;
   album?: string;
   bundleIdentifier?: string;
+  name?: string;
   playing?: boolean;
   duration?: number;
   elapsedTime?: number;
   artwork?: string;
-  artworkData?: string;
+  systemActive?: boolean;
 }
 
 function sameTrack(a: NowPlayingData, b: NowPlayingData): boolean {
@@ -92,26 +93,32 @@ function Get-TimelineInfo($session, $playbackInfo) {
 `;
 
 const STREAM_SCRIPT = `${PS_INIT}
-$lastTrackKey = $null
-$lastArtwork = $null
-$artworkRefreshUntil = [DateTime]::MinValue
+$artworkCache = @{}
+$appNames = @{}
+try {
+  if (Get-Command Get-StartApps -ErrorAction SilentlyContinue) {
+    foreach ($app in Get-StartApps) { $appNames[$app.AppID] = $app.Name }
+  }
+} catch {
+  [Console]::Error.WriteLine("Unable to resolve Windows application names: $($_.Exception.Message)")
+}
 $sessionManager = $null
 $lastMediaError = $null
 
-function Get-ChangedArtwork($trackKey, $mediaProps) {
+function Get-ChangedArtwork($sourceId, $trackKey, $mediaProps) {
   $now = [DateTime]::UtcNow
-  if ($trackKey -cne $script:lastTrackKey) {
-    $script:lastTrackKey = $trackKey
-    $script:lastArtwork = $null
-    $script:artworkRefreshUntil = $now.AddMilliseconds(2000)
+  $cache = $script:artworkCache[$sourceId]
+  if ($null -eq $cache -or $trackKey -cne $cache.key) {
+    $cache = @{ key = $trackKey; artwork = $null; until = $now.AddMilliseconds(2000) }
+    $script:artworkCache[$sourceId] = $cache
   }
-  if ($now -ge $script:artworkRefreshUntil) {
+  if ($now -ge $cache.until) {
     return $null
   }
 
   $artwork = Get-Artwork $mediaProps
-  if ($artwork -and $artwork -cne $script:lastArtwork) {
-    $script:lastArtwork = $artwork
+  if ($artwork -and $artwork -cne $cache.artwork) {
+    $cache.artwork = $artwork
     return $artwork
   }
   return $null
@@ -123,35 +130,44 @@ function Get-MediaInfo {
       $script:sessionManager = Await ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
     }
     try {
-      $session = $script:sessionManager.GetCurrentSession()
+      $current = $script:sessionManager.GetCurrentSession()
+      $sessions = @($script:sessionManager.GetSessions())
     } catch {
       $script:sessionManager = $null
       throw
     }
-    if ($null -eq $session) {
-      $script:lastMediaError = $null
-      $script:lastTrackKey = $null
-      $script:lastArtwork = $null
-      return $null
+    $items = @()
+    $seen = @{}
+    foreach ($session in $sessions) {
+      try {
+        $sourceId = $session.SourceAppUserModelId
+        $seen[$sourceId] = $true
+        $mediaProps = Await ($session.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
+        $playbackInfo = $session.GetPlaybackInfo()
+        $timeline = Get-TimelineInfo $session $playbackInfo
+        $trackKey = @($sourceId, $mediaProps.Title, $mediaProps.Artist, $mediaProps.AlbumTitle) -join "\`t"
+        $artwork = Get-ChangedArtwork $sourceId $trackKey $mediaProps
+        $items += @{
+          title = $mediaProps.Title
+          artist = $mediaProps.Artist
+          album = $mediaProps.AlbumTitle
+          bundleIdentifier = $sourceId
+          name = $script:appNames[$sourceId]
+          systemActive = $null -ne $current -and $sourceId -eq $current.SourceAppUserModelId
+          playing = $playbackInfo.PlaybackStatus -eq 'Playing'
+          duration = $timeline.duration
+          elapsedTime = $timeline.elapsedTime
+          artwork = $artwork
+        }
+      } catch {
+        [Console]::Error.WriteLine("Unable to read Windows media session: $($_.Exception.Message)")
+      }
     }
-
-    $mediaProps = Await ($session.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
-    $playbackInfo = $session.GetPlaybackInfo()
-    $timeline = Get-TimelineInfo $session $playbackInfo
+    foreach ($key in @($script:artworkCache.Keys)) {
+      if (-not $seen.ContainsKey($key)) { $script:artworkCache.Remove($key) }
+    }
     $script:lastMediaError = $null
-    $trackKey = @($session.SourceAppUserModelId, $mediaProps.Title, $mediaProps.Artist, $mediaProps.AlbumTitle) -join "\`t"
-    $artwork = Get-ChangedArtwork $trackKey $mediaProps
-
-    @{
-      title = $mediaProps.Title
-      artist = $mediaProps.Artist
-      album = $mediaProps.AlbumTitle
-      bundleIdentifier = $session.SourceAppUserModelId
-      playing = $playbackInfo.PlaybackStatus -eq 'Playing'
-      duration = $timeline.duration
-      elapsedTime = $timeline.elapsedTime
-      artwork = $artwork
-    }
+    return @{ sources = @($items) }
   } catch {
     $message = $_.Exception.Message
     if ($message -ne $script:lastMediaError) {
@@ -165,63 +181,44 @@ function Get-MediaInfo {
 while ($true) {
   $info = Get-MediaInfo
   if ($null -ne $info) {
-    $info | ConvertTo-Json -Compress
+    $info | ConvertTo-Json -Compress -Depth 4
   }
-  $delay = if ($null -ne $script:lastTrackKey -and [DateTime]::UtcNow -lt $script:artworkRefreshUntil) { 200 } else { 500 }
-  Start-Sleep -Milliseconds $delay
+  Start-Sleep -Milliseconds 500
 }
 `;
-
-const GET_SCRIPT = `${PS_INIT}
-try {
-  $sessionManager = Await ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
-  $session = $sessionManager.GetCurrentSession()
-
-  if ($null -eq $session) {
-    Write-Output '{}'
-    exit
-  }
-
-  $mediaProps = Await ($session.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
-  $playbackInfo = $session.GetPlaybackInfo()
-  $timeline = Get-TimelineInfo $session $playbackInfo
-
-  $result = @{
-    title = $mediaProps.Title
-    artist = $mediaProps.Artist
-    album = $mediaProps.AlbumTitle
-    bundleIdentifier = $session.SourceAppUserModelId
-    playing = $playbackInfo.PlaybackStatus -eq 'Playing'
-    duration = $timeline.duration
-    elapsedTime = $timeline.elapsedTime
-    artworkData = Get-Artwork $mediaProps
-  }
-
-  $result | ConvertTo-Json -Compress
-} catch {
-  Write-Output '{}'
-}
+const GET_SCRIPT = `${STREAM_SCRIPT.slice(0, STREAM_SCRIPT.indexOf("while ($true)"))}
+$info = Get-MediaInfo
+if ($null -ne $info) { $info | ConvertTo-Json -Compress -Depth 4 }
 `;
 
 export class WindowsMediaDetector extends MediaDetector {
   private streamProcess: Subprocess | null = null;
   private generation = 0;
+  private tracks = new Map<string, NowPlayingData>();
 
   async start(): Promise<void> {
     this.startStreaming();
   }
 
   private startStreaming(): void {
-    this.streamProcess = spawn(
+    const process = spawn(
       ["powershell", "-NoProfile", "-Command", STREAM_SCRIPT],
       {
         stdout: "pipe",
         stderr: "pipe",
       }
     );
-
-    void this.readLines(this.streamProcess.stdout, (line) => this.processLine(line));
-    void this.readLines(this.streamProcess.stderr, (line) => this.emit("error", new Error(line)));
+    this.streamProcess = process;
+    const generation = this.generation;
+    void this.readLines(process.stdout, (line) => this.processLine(line));
+    void this.readLines(process.stderr, (line) => this.emit("error", new Error(line)));
+    void process.exited.then((code) => {
+      if (generation !== this.generation) return;
+      this.streamProcess = null;
+      this.tracks.clear();
+      this.clearSources();
+      this.emit("error", new Error(`Windows media stream stopped unexpectedly (exit code ${code}).`));
+    });
   }
 
   private async readLines(
@@ -257,89 +254,51 @@ export class WindowsMediaDetector extends MediaDetector {
 
   private processLine(line: string): void {
     try {
-      const data: WindowsMediaData = JSON.parse(line);
-
-      if (!data.title) return;
-
-      const track: NowPlayingData = {
-        title: data.title,
-        artist: data.artist || "Unknown Artist",
-        album: data.album || undefined,
-        bundleIdentifier: data.bundleIdentifier || undefined,
-        playing: data.playing ?? true,
-        duration: data.duration,
-        elapsedTime: data.elapsedTime,
-      };
-
-      if (data.artwork) {
-        track.coverUrl = `data:${detectImageMimeType(data.artwork)};base64,${data.artwork}`;
-      } else if (this.currentTrack && sameTrack(this.currentTrack, track)) {
-        track.coverUrl = this.currentTrack.coverUrl;
+      const { sources: data } = JSON.parse(line) as { sources: WindowsMediaData[] };
+      const tracks = new Map<string, NowPlayingData>();
+      const sources: DetectedSource[] = [];
+      for (const item of data) {
+        if (!item.bundleIdentifier) continue;
+        const track: NowPlayingData = {
+          title: item.title || "Unknown Title",
+          artist: item.artist || "Unknown Artist",
+          album: item.album || undefined,
+          bundleIdentifier: item.bundleIdentifier,
+          playing: item.playing ?? false,
+          duration: item.duration,
+          elapsedTime: item.elapsedTime,
+        };
+        const previous = this.tracks.get(item.bundleIdentifier);
+        if (item.artwork) {
+          track.coverUrl = `data:${detectImageMimeType(item.artwork)};base64,${item.artwork}`;
+        } else if (previous && sameTrack(previous, track)) {
+          track.coverUrl = previous.coverUrl;
+        }
+        tracks.set(item.bundleIdentifier, track);
+        sources.push({ id: item.bundleIdentifier, name: item.name, track, systemActive: item.systemActive ?? false });
       }
-
-      if (this.hasTrackChanged(track)) {
-        this.emitTrack(track);
-      }
+      this.tracks = tracks;
+      this.updateSources(sources);
     } catch (error) {
       this.emit("error", error);
     }
   }
 
-  private hasTrackChanged(newTrack: NowPlayingData): boolean {
-    if (!this.currentTrack) return true;
-    return (
-      !sameTrack(this.currentTrack, newTrack) ||
-      this.currentTrack.playing !== newTrack.playing ||
-      this.currentTrack.duration !== newTrack.duration ||
-      this.currentTrack.elapsedTime !== newTrack.elapsedTime ||
-      this.currentTrack.coverUrl !== newTrack.coverUrl
-    );
-  }
-
   async getNowPlaying(): Promise<NowPlayingData | null> {
-    const generation = this.generation;
-    try {
-      const proc = spawn(["powershell", "-NoProfile", "-Command", GET_SCRIPT], {
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-
-      const [output, stderr] = await Promise.all([
-        new Response(proc.stdout).text(),
-        new Response(proc.stderr).text(),
-        proc.exited,
-      ]);
-      if (generation !== this.generation) return null;
-      if (stderr.trim()) this.emit("error", new Error(stderr.trim()));
-      if (proc.exitCode !== 0) throw new Error(`Windows media query failed with exit code ${proc.exitCode}.`);
-
-      const data: WindowsMediaData = JSON.parse(output.trim() || "{}");
-
-      if (!data.title) return null;
-
-      const coverUrl = data.artworkData
-        ? `data:${detectImageMimeType(data.artworkData)};base64,${data.artworkData}`
-        : undefined;
-
-      const track: NowPlayingData = {
-        title: data.title || "Unknown Title",
-        artist: data.artist || "Unknown Artist",
-        album: data.album || undefined,
-        bundleIdentifier: data.bundleIdentifier || undefined,
-        playing: data.playing ?? true,
-        duration: data.duration,
-        elapsedTime: data.elapsedTime,
-        coverUrl,
-      };
-
-      if (generation !== this.generation) return null;
-      if (this.streamProcess && this.currentTrack) return this.currentTrack;
-      this.currentTrack = track;
-      return track;
-    } catch (error) {
-      if (generation === this.generation) this.emit("error", error);
-      return null;
+    if (!this.streamProcess) {
+      try {
+        const proc = spawn(["powershell", "-NoProfile", "-Command", GET_SCRIPT], { stdout: "pipe", stderr: "pipe" });
+        const [output, stderr, exitCode] = await Promise.all([
+          new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited,
+        ]);
+        if (stderr.trim()) this.emit("error", new Error(stderr.trim()));
+        if (exitCode !== 0 || !output.trim()) throw new Error(`Windows media query failed (exit code ${exitCode}).`);
+        this.processLine(output.trim());
+      } catch (error) {
+        this.emit("error", error);
+      }
     }
+    return this.currentTrack;
   }
 
   stop(): void {
@@ -348,6 +307,7 @@ export class WindowsMediaDetector extends MediaDetector {
       this.streamProcess.kill();
       this.streamProcess = null;
     }
-    this.currentTrack = null;
+    this.tracks.clear();
+    this.clearSources();
   }
 }

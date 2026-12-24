@@ -20,6 +20,7 @@ Display what you're listening to on your stream. Orpheus detects media playing o
 - Windows, Linux and macOS distributions
 - Live track updates and community themes
 - Configurable startup and exit animations
+- Media source whitelist and blacklist
 
 <img src="./.github/usage.gif" alt="Orpheus Demo">
 
@@ -74,6 +75,16 @@ menu to reopen the interface, start or stop the server, copy the OBS URL, or
 quit Orpheus. If the notification icon is unavailable, Orpheus warns you and
 closing the window quits the application instead.
 
+### Media sources
+
+Windows lists system media sessions
+Linux lists MPRIS players reported by `playerctl`, whose first player is treated as the main source.
+
+On macOS, finding all media sources is harder. `media-control` can check a specific player if its app ID is known, but it cannot easily list all players.
+For now, Orpheus only watches the current system source.
+Other players appear only when they become the current source.
+If that source is blocked, Orpheus cannot switch to another player.
+
 The optional CLI builds are also available on the releases page; run
 `orpheus --help` to see their commands.
 
@@ -100,8 +111,8 @@ A theme is a single `theme.html` file that connects to the SSE endpoint:
   <script>
     const es = new EventSource('/api/stream');
     es.addEventListener('track', (e) => {
-      const { title, artist } = JSON.parse(e.data);
-      document.getElementById('track').textContent = `${artist} - ${title}`;
+      const track = JSON.parse(e.data);
+      document.getElementById('track').textContent = track ? `${track.artist} - ${track.title}` : '';
     });
   </script>
 </body>
@@ -153,6 +164,8 @@ animations are limited to ten seconds.
 | `GET /api/now-playing` | Current track JSON |
 | `GET /api/stream` | SSE real-time updates |
 | `GET /api/health` | Health check |
+
+The `track` SSE event contains a track object or `null` when no eligible source is available.
 
 ## Development
 

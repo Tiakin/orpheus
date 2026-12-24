@@ -1,7 +1,8 @@
 import { Electroview } from "electrobun/view";
-import { createElement, ChevronDown, Clipboard, Download, ExternalLink, RefreshCw, Trash, X } from "lucide";
+import { createElement, ChevronDown, Clipboard, Download, ExternalLink, RefreshCw, ShieldCheck, ShieldBan, Trash, X } from "lucide";
 import type { MarketplaceTheme } from "../core/theme-manager";
 import type { DesktopAction, DesktopRPC, DesktopStatus } from "./rpc";
+import { mediaSourceRows, sourceName } from "./media-sources";
 
 const rpc = new Electroview({
   rpc: Electroview.defineRPC<DesktopRPC>({ maxRequestTime: 130000, handlers: { requests: {}, messages: {} } }),
@@ -20,6 +21,8 @@ const trayWarning = element<HTMLParagraphElement>("tray-warning");
 const catalogError = element<HTMLParagraphElement>("catalog-error");
 const toggle = element<HTMLButtonElement>("toggle");
 const themeList = element<HTMLUListElement>("themes");
+const mediaList = element<HTMLUListElement>("media-sources");
+const mediaWhitelist = element<HTMLInputElement>("media-whitelist");
 const portInput = element<HTMLInputElement>("port");
 const startAnimation = element<HTMLInputElement>("start-animation");
 const stopAnimation = element<HTMLInputElement>("stop-animation");
@@ -27,11 +30,13 @@ let current: DesktopStatus | null = null;
 let catalog: MarketplaceTheme[] = [];
 let working = false;
 let renderedThemes = "";
+let renderedSources = "";
 let themesOpen = false;
+let mediaSourcesOpen = false;
 let errorTimer: ReturnType<typeof setTimeout> | undefined;
 let lastStatusError: string | null = null;
 let lastRefreshError: string | null = null;
-const icons = { download: Download, refresh: RefreshCw, trash: Trash };
+const icons = { download: Download, refresh: RefreshCw, trash: Trash, allow: ShieldCheck, block: ShieldBan };
 
 function showError(message: string | null): void {
   clearTimeout(errorTimer);
@@ -45,7 +50,7 @@ dismissError.addEventListener("click", () => showError(null));
 element("open-url").append(createElement(ExternalLink, { class: "action-icon", "aria-hidden": "true" }));
 element("copy").append(createElement(Clipboard, { class: "action-icon", "aria-hidden": "true" }));
 
-function iconButton(label: string, icon: "download" | "refresh" | "trash", onClick: () => void, available = false): HTMLButtonElement {
+function iconButton(label: string, icon: keyof typeof icons, onClick: () => void, available = false): HTMLButtonElement {
   const button = document.createElement("button");
   button.type = "button";
   button.className = `icon${available ? " available" : ""}`;
@@ -55,6 +60,71 @@ function iconButton(label: string, icon: "download" | "refresh" | "trash", onCli
   button.append(createElement(icons[icon], { class: "theme-icon", "aria-hidden": "true" }));
   button.addEventListener("click", onClick);
   return button;
+}
+
+function renderSources(): void {
+  if (!current) return;
+  const { mediaSources, mediaFilter, running, busy, mediaPlatform } = current;
+  mediaWhitelist.checked = mediaFilter.whitelistEnabled;
+  mediaWhitelist.disabled = working || busy;
+  element("media-platform-note").hidden = mediaPlatform !== "darwin";
+  const signature = JSON.stringify([mediaSources, mediaFilter, running, busy, working]);
+  if (signature === renderedSources) return;
+  renderedSources = signature;
+  const sources = mediaSourceRows(mediaSources, mediaFilter.blacklist);
+  const rows = sources.map((source, index) => {
+    const row = document.createElement("li");
+    row.className = `media-source${source.selected ? " active" : ""}${source.policy === "blacklist" ? " blocked" : ""}`;
+    const name = sourceName(source);
+    const container = document.createElement(index === 0 ? "button" : "div");
+    container.className = `theme-name${index === 0 ? " theme-toggle" : ""}`;
+    if (container instanceof HTMLButtonElement) {
+      container.type = "button";
+      container.setAttribute("aria-expanded", String(mediaSourcesOpen));
+      container.setAttribute("aria-controls", "media-sources");
+      container.addEventListener("click", () => setMediaSourcesOpen(!mediaSourcesOpen));
+    }
+    const summary = document.createElement("span");
+    summary.className = "theme-summary";
+    const title = document.createElement("strong");
+    title.textContent = name;
+    const detail = document.createElement("p");
+    detail.textContent = [
+      source.online ? (source.playing ? "Playing" : "Paused") : "Inactive",
+      source.systemActive ? "System main" : "",
+      source.eligible ? "Allowed" : "Blocked",
+    ].filter(Boolean).join(" - ");
+    summary.append(title, detail);
+    container.append(summary);
+    if (index === 0) container.append(createElement(ChevronDown, { class: "theme-chevron", "aria-hidden": "true" }));
+    const actions = document.createElement("div");
+    actions.className = "theme-actions";
+    const policyButton = (policy: "whitelist" | "blacklist", icon: "allow" | "block", label: string) => {
+      const pressed = source.policy === policy;
+      const button = iconButton(`${pressed ? "Remove" : "Add"} ${name} ${pressed ? "from" : "to"} ${label}`, icon, () => {
+        void action("media-policy", JSON.stringify({ id: source.id, policy: pressed ? "neutral" : policy }));
+      }, pressed);
+      button.setAttribute("aria-pressed", String(pressed));
+      return button;
+    };
+    actions.append(policyButton("whitelist", "allow", "whitelist"), policyButton("blacklist", "block", "blacklist"));
+    row.append(container, actions);
+    return row;
+  });
+  mediaList.replaceChildren(...rows);
+  setMediaSourcesOpen(mediaSourcesOpen);
+  const empty = element("media-empty");
+  empty.hidden = rows.length > 0;
+  empty.textContent = running ? "No media sources detected." : "Start the server to detect media sources.";
+}
+
+function setMediaSourcesOpen(open: boolean): void {
+  mediaSourcesOpen = open;
+  mediaList.dataset["open"] = String(open);
+  for (const [index, row] of Array.from(mediaList.children).entries()) {
+    if (row instanceof HTMLLIElement) row.hidden = !open && index > 0;
+  }
+  mediaList.querySelector<HTMLButtonElement>(".theme-toggle")?.setAttribute("aria-expanded", String(open));
 }
 
 function renderThemes(): void {
@@ -113,7 +183,7 @@ function renderThemes(): void {
       local?.error ? "Invalid theme metadata" : "",
       updateMessage,
     ].filter(Boolean);
-    detail.textContent = messages.join(" · ");
+    detail.textContent = messages.join(" - ");
     const summary = document.createElement("span");
     summary.className = "theme-summary";
     summary.append(title, detail);
@@ -191,6 +261,7 @@ async function refresh(): Promise<void> {
     trayWarning.textContent = state.trayAvailable ? "" : "The notification icon is unavailable. Closing this window quits Orpheus.";
     if (document.activeElement !== portInput) portInput.value = String(state.port);
     renderThemes();
+    renderSources();
     if (state.error && state.error !== lastStatusError) showError(state.error);
     lastStatusError = state.error;
   } catch (reason) {
@@ -218,6 +289,7 @@ async function action(name: DesktopAction, value?: string): Promise<boolean> {
   startAnimation.disabled = stopAnimation.disabled = true;
   showError(null);
   renderThemes();
+  renderSources();
   try {
     const result = await rpc.request.action(value === undefined ? { action: name } : { action: name, value });
     if (result.error) {
@@ -249,6 +321,7 @@ async function loadCatalog(): Promise<void> {
 toggle.addEventListener("click", () => void action(current?.running ? "stop" : "start"));
 startAnimation.addEventListener("change", () => void action("start-animation", String(startAnimation.checked)));
 stopAnimation.addEventListener("change", () => void action("stop-animation", String(stopAnimation.checked)));
+mediaWhitelist.addEventListener("change", () => void action("media-whitelist", String(mediaWhitelist.checked)));
 element("open-url").addEventListener("click", () => void action("open-url"));
 element("copy").addEventListener("click", () => void action("copy"));
 element("quit").addEventListener("click", () => void action("quit"));

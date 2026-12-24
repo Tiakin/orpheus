@@ -29,7 +29,29 @@ export interface OrpheusConfig {
   currentTheme: string;
   startAnimation: boolean;
   stopAnimation: boolean;
+  mediaFilter: MediaFilter;
   themes: Record<string, ThemeConfig>;
+}
+
+export interface MediaFilter {
+  whitelistEnabled: boolean;
+  whitelist: string[];
+  blacklist: BlockedMediaSource[];
+}
+
+export interface BlockedMediaSource {
+  id: string;
+  name: string;
+}
+
+export interface MediaSource {
+  id: string;
+  name?: string | undefined;
+  track: NowPlayingData;
+  systemActive: boolean;
+  eligible: boolean;
+  selected: boolean;
+  policy: "whitelist" | "blacklist" | "neutral";
 }
 
 export interface ThemeConfig {

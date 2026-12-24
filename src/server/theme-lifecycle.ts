@@ -4,11 +4,35 @@ export function addThemeLifecycleScript(content: string, state: { theme: string;
     (() => {
       const initial = ${initial};
       const stream = new EventSource('/api/theme-stream' + location.search);
+      const NativeEventSource = window.EventSource;
+      const forwarded = new WeakSet();
+      const queuedTracks = new Map();
       let connected = false;
       let started = false;
       let stopping = false;
+      let shuttingDown = false;
+      let hasTrack = false;
+      let sourceExited = false;
+      let exitPromise = null;
+      let savedStyles = null;
+      let exitAnimations = [];
       let startAnimation = initial.startAnimation;
       let stopAnimation = initial.stopAnimation;
+
+      function saveStyle(element, property) {
+        return [element, property, element.style.getPropertyValue(property), element.style.getPropertyPriority(property)];
+      }
+
+      function restoreOverlay() {
+        for (const animation of exitAnimations) animation.cancel();
+        exitAnimations = [];
+        if (!savedStyles) return;
+        for (const [element, property, value, priority] of savedStyles) {
+          if (value) element.style.setProperty(property, value, priority);
+          else element.style.removeProperty(property);
+        }
+        savedStyles = null;
+      }
 
       function start() {
         if (!connected || started || stopping || document.readyState === 'loading') return;
@@ -21,6 +45,12 @@ export function addThemeLifecycleScript(content: string, state: { theme: string;
       }
 
       function clearOverlay() {
+        if (!savedStyles) {
+          savedStyles = [saveStyle(document.documentElement, 'background')];
+          if (document.body) {
+            savedStyles.push(saveStyle(document.body, 'background'), saveStyle(document.body, 'visibility'));
+          }
+        }
         document.documentElement.style.setProperty('background', 'transparent', 'important');
         if (document.body) {
           document.body.style.setProperty('background', 'transparent', 'important');
@@ -43,7 +73,12 @@ export function addThemeLifecycleScript(content: string, state: { theme: string;
           cancelable: true,
           detail: { waitUntil: (promise) => pending.push(Promise.resolve(promise)) },
         });
-        if (window.dispatchEvent(event)) {
+        const previousAnimations = sourceExited ? new Set(document.getAnimations()) : null;
+        const useDefault = window.dispatchEvent(event);
+        if (previousAnimations) {
+          exitAnimations = document.getAnimations().filter((animation) => !previousAnimations.has(animation));
+        }
+        if (useDefault) {
           clearOverlay();
           const wave = document.createElement('span');
           wave.textContent = '👋';
@@ -85,6 +120,77 @@ export function addThemeLifecycleScript(content: string, state: { theme: string;
         }
       }
 
+      function forwardTrack(source, event) {
+        const copy = new MessageEvent('track', {
+          data: event.data,
+          origin: event.origin,
+          lastEventId: event.lastEventId,
+        });
+        forwarded.add(copy);
+        source.dispatchEvent(copy);
+      }
+
+      function finishSourceExit() {
+        exitPromise = null;
+        stopping = false;
+        if (shuttingDown) {
+          queuedTracks.clear();
+          return;
+        }
+        const queued = [...queuedTracks];
+        queuedTracks.clear();
+        const latest = queued.at(-1);
+        if (latest && JSON.parse(latest[1].data) !== null) {
+          restoreOverlay();
+          sourceExited = false;
+          hasTrack = true;
+        }
+        for (const [source, event] of queued) forwardTrack(source, event);
+      }
+
+      function onTrack(source, event) {
+        if (forwarded.has(event) || shuttingDown) return;
+        let track;
+        try {
+          track = JSON.parse(event.data);
+        } catch {
+          return;
+        }
+        if (exitPromise) {
+          event.stopImmediatePropagation();
+          queuedTracks.delete(source);
+          queuedTracks.set(source, event);
+          return;
+        }
+        if (track !== null) {
+          if (sourceExited) {
+            restoreOverlay();
+            sourceExited = false;
+          }
+          hasTrack = true;
+          return;
+        }
+        if (!hasTrack) return;
+        hasTrack = false;
+        sourceExited = true;
+        event.stopImmediatePropagation();
+        queuedTracks.set(source, event);
+        exitPromise = stop().catch((error) => {
+          console.error('Orpheus theme stop failed:', error);
+          clearOverlay();
+        }).finally(finishSourceExit);
+      }
+
+      window.EventSource = class extends NativeEventSource {
+        constructor(url, options) {
+          super(url, options);
+          const target = new URL(url, location.href);
+          if (target.origin === location.origin && target.pathname === '/api/stream') {
+            this.addEventListener('track', (event) => onTrack(this, event));
+          }
+        }
+      };
+
       document.addEventListener('DOMContentLoaded', start, { once: true });
       stream.addEventListener('theme', (event) => {
         try {
@@ -102,10 +208,17 @@ export function addThemeLifecycleScript(content: string, state: { theme: string;
           console.error('Failed to process theme update:', error);
         }
       });
-      stream.addEventListener('stop', () => void stop());
+      stream.addEventListener('stop', () => {
+        shuttingDown = true;
+        if (!sourceExited) void stop().catch((error) => {
+          console.error('Orpheus theme stop failed:', error);
+          clearOverlay();
+        });
+      });
     })();
   </script>`;
-  if (/<\/head\s*>/i.test(content)) return content.replace(/<\/head\s*>/i, () => `${script}</head>`);
+  if (/<head(?:\s[^>]*)?>/i.test(content)) return content.replace(/<head(?:\s[^>]*)?>/i, (head) => `${head}${script}`);
+  if (/<script(?:\s|>)/i.test(content)) return content.replace(/<script(?=\s|>)/i, () => `${script}<script`);
   if (/<\/body\s*>/i.test(content)) return content.replace(/<\/body\s*>/i, () => `${script}</body>`);
   return content + script;
 }

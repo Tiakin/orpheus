@@ -30,8 +30,8 @@
         <button class="secondary" type="submit">Save port</button>
       </form>
       <div class="animation-options">
-        <label class="animation-option"><input id="start-animation" type="checkbox" role="switch" disabled> Startup animation</label>
-        <label class="animation-option"><input id="stop-animation" type="checkbox" role="switch" disabled> Exit animation</label>
+        <label class="animation-option"><input id="start-animation" type="checkbox" role="switch" aria-checked="false" disabled> Startup animation</label>
+        <label class="animation-option"><input id="stop-animation" type="checkbox" role="switch" aria-checked="false" disabled> Exit animation</label>
       </div>
     </section>
     <section>
@@ -45,6 +45,15 @@
         <input id="theme-name" placeholder="@owner/repository" required>
         <button class="secondary" type="submit">Install</button>
       </form>
+    </section>
+    <section>
+      <h2>Media sources</h2>
+      <label class="animation-option media-switch"><input id="media-whitelist" type="checkbox" role="switch"> Whitelisted sources only</label>
+      <div class="theme-panel">
+        <ul id="media-sources" aria-label="Media sources"></ul>
+        <p id="media-empty" class="media-empty">No media sources detected.</p>
+      </div>
+      <p id="media-platform-note" class="section-description" hidden>media-control (used by Orpheus for macOS) reports only the current system source ! Other sources cannot be selected until they become current.</p>
     </section>
     <footer><button id="quit" class="secondary">Quit Orpheus</button></footer>
   </main>

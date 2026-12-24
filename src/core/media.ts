@@ -1,4 +1,6 @@
 import { getMediaDetector, type MediaDetector } from "./media/index";
+import { loadConfig } from "./config";
+import type { MediaFilter } from "./types";
 
 let instance: MediaDetector | null = null;
 let instancePromise: Promise<MediaDetector> | null = null;
@@ -10,6 +12,7 @@ async function getInstance(): Promise<MediaDetector> {
   if (instance) return instance;
   instancePromise ??= getMediaDetector().then((detector) => {
       instance = detector;
+      detector.setFilter(loadConfig().mediaFilter);
       // Flush any listeners that were queued before initialization
       for (const { event, listener } of pendingListeners) {
         instance.on(event, listener);
@@ -37,6 +40,14 @@ export const mediaDetector = {
 
   getCurrentTrack() {
     return instance?.getCurrentTrack() ?? null;
+  },
+
+  getSources() {
+    return instance?.getSources() ?? [];
+  },
+
+  setFilter(filter: MediaFilter): void {
+    instance?.setFilter(filter);
   },
 
   on(event: string, listener: (...args: any[]) => void) {

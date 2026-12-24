@@ -1,226 +1,110 @@
-import { spawn, type Subprocess } from "bun";
-import { MediaDetector } from "./index";
+import { spawn } from "bun";
+import { fileURLToPath } from "node:url";
+import { MediaDetector, type DetectedSource } from "./index";
 import type { NowPlayingData } from "../types";
 
 const POLL_INTERVAL_MS = 500;
+const SEPARATOR = "\x1f";
+const FORMAT = ["{{title}}", "{{artist}}", "{{album}}", "{{mpris:artUrl}}", "{{status}}", "{{mpris:length}}", "{{position}}"].join(SEPARATOR);
 
 export class LinuxMediaDetector extends MediaDetector {
   private pollInterval: Timer | null = null;
-  private followProcess: Subprocess | null = null;
+  private generation = 0;
+  private pending: Promise<NowPlayingData | null> | null = null;
+  private artworkCache = new Map<string, { url: string; data: string }>();
 
   async start(): Promise<void> {
     if (!Bun.which("playerctl")) {
       throw new Error("playerctl not found. Install it with your package manager to enable media detection.");
     }
-    const hasFollow = await this.checkPlayerctlFollow();
-    if (hasFollow) {
-      this.startFollowMode();
-    } else {
-      this.startPolling();
-    }
-  }
-
-  private async checkPlayerctlFollow(): Promise<boolean> {
-    try {
-      const proc = spawn(["playerctl", "--version"], { stdout: "pipe" });
-      await proc.exited;
-      return proc.exitCode === 0;
-    } catch {
-      return false;
-    }
-  }
-
-  private startFollowMode(): void {
-    this.followProcess = spawn(
-      [
-        "playerctl",
-        "metadata",
-        "--follow",
-        "--format",
-        '{"title":"{{title}}","artist":"{{artist}}","album":"{{album}}","artUrl":"{{mpris:artUrl}}","status":"{{status}}","length":"{{mpris:length}}","position":"{{position}}"}',
-      ],
-      {
-        stdout: "pipe",
-        stderr: "pipe",
-      }
-    );
-
-    void this.readFollowStream();
-  }
-
-  private async readFollowStream(): Promise<void> {
-    const stdout = this.followProcess?.stdout;
-    if (!stdout || typeof stdout === "number") return;
-
-    const reader = stdout.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split("\n");
-        buffer = lines.pop() || "";
-
-        for (const line of lines) {
-          if (line.trim()) {
-            void this.processPlayerctlOutput(line);
-          }
-        }
-      }
-    } catch (error) {
-      this.emit("error", error);
-      this.startPolling();
-    }
-  }
-
-  private startPolling(): void {
-    this.pollInterval = setInterval(async () => {
-      const track = await this.getNowPlaying();
-      if (track && this.hasTrackChanged(track)) {
-        this.emitTrack(track);
-      }
-    }, POLL_INTERVAL_MS);
-
-    void this.getNowPlaying().then((track) => {
-      if (track) this.emitTrack(track);
-    });
-  }
-
-  private hasTrackChanged(newTrack: NowPlayingData): boolean {
-    if (!this.currentTrack) return true;
-    return (
-      this.currentTrack.title !== newTrack.title ||
-      this.currentTrack.artist !== newTrack.artist
-    );
-  }
-
-  private async processPlayerctlOutput(line: string): Promise<void> {
-    try {
-      const data = JSON.parse(line);
-      const track = this.parsePlayerctlData(data);
-
-      if (!track.title || !track.artist) return;
-
-      const trackChanged = this.hasTrackChanged(track);
-      const artUrl = data.artUrl?.trim();
-
-      if (trackChanged) {
-        this.emitTrack(track);
-      }
-
-      const currentTitle = track.title;
-      const currentArtist = track.artist;
-      const coverUrl = await this.resolveArtwork(artUrl);
-
-      if (coverUrl && this.currentTrack?.title === currentTitle && this.currentTrack?.artist === currentArtist && this.currentTrack.coverUrl !== coverUrl) {
-        this.currentTrack.coverUrl = coverUrl;
-        this.emit("track", this.currentTrack);
-      }
-    } catch (error) {
-      this.emit("error", error);
-    }
-  }
-
-  private async loadArtworkFromFile(fileUrl: string): Promise<string | null> {
-    try {
-      const filePath = fileUrl.replace(/^file:\/\//, "");
-      const file = Bun.file(filePath);
-      if (await file.exists()) {
-        const buffer = await file.arrayBuffer();
-        const base64 = Buffer.from(buffer).toString("base64");
-        const ext = filePath.split(".").pop()?.toLowerCase();
-        const mimeTypes: Record<string, string> = {
-          png: "image/png",
-          jpg: "image/jpeg",
-          jpeg: "image/jpeg",
-          gif: "image/gif",
-          webp: "image/webp",
-        };
-        return `data:${mimeTypes[ext || ""] || "image/jpeg"};base64,${base64}`;
-      }
-    } catch (error) {
-      this.emit("error", error);
-    }
-    return null;
-  }
-
-  private async resolveArtwork(artUrl: string | undefined): Promise<string | null> {
-    if (artUrl) {
-      if (artUrl.startsWith("file://")) {
-        return this.loadArtworkFromFile(artUrl);
-      }
-      if (artUrl.startsWith("http://") || artUrl.startsWith("https://")) {
-        return artUrl;
-      }
-    }
-    return null;
-  }
-
-  private parsePlayerctlData(data: {
-    title?: string;
-    artist?: string;
-    album?: string;
-    artUrl?: string;
-    status?: string;
-    length?: string;
-    position?: string;
-  }): NowPlayingData {
-    return {
-      title: data.title || "Unknown Title",
-      artist: data.artist || "Unknown Artist",
-      album: data.album || undefined,
-      coverUrl: undefined,
-      playing: data.status === "Playing",
-      duration: data.length ? Number.parseInt(data.length) / 1000000 : undefined,
-      elapsedTime: data.position ? Number.parseInt(data.position) / 1000000 : undefined,
-    };
+    if (this.pollInterval) return;
+    await this.getNowPlaying();
+    this.pollInterval = setInterval(() => void this.getNowPlaying(), POLL_INTERVAL_MS);
   }
 
   async getNowPlaying(): Promise<NowPlayingData | null> {
+    if (this.pending) return this.pending;
+    const generation = this.generation;
+    const request = this.poll(generation);
+    this.pending = request;
     try {
-      const proc = spawn(
-        [
-          "playerctl",
-          "metadata",
-          "--format",
-          '{"title":"{{title}}","artist":"{{artist}}","album":"{{album}}","artUrl":"{{mpris:artUrl}}","status":"{{status}}","length":"{{mpris:length}}","position":"{{position}}"}',
-        ],
-        { stdout: "pipe", stderr: "pipe" }
-      );
-
-      const output = await new Response(proc.stdout).text();
-      await proc.exited;
-
-      if (proc.exitCode !== 0) return null;
-
-      const data = JSON.parse(output.trim());
-      const track = this.parsePlayerctlData(data);
-      const artUrl = data.artUrl?.trim();
-      const coverUrl = await this.resolveArtwork(artUrl);
-      if (coverUrl) {
-        track.coverUrl = coverUrl;
-      }
-
-      this.currentTrack = track;
-      return track;
-    } catch (error) {
-      this.emit("error", error);
-      return null;
+      return await request;
+    } finally {
+      if (this.pending === request) this.pending = null;
     }
   }
 
+  private async poll(generation: number): Promise<NowPlayingData | null> {
+    try {
+      const list = spawn(["playerctl", "--list-all"], { stdout: "pipe", stderr: "pipe" });
+      const [output, stderr, exitCode] = await Promise.all([
+        new Response(list.stdout).text(), new Response(list.stderr).text(), list.exited,
+      ]);
+      if (exitCode !== 0 && !/no players found/i.test(stderr)) {
+        throw new Error(`Could not list media players: ${stderr.trim() || `exit code ${exitCode}`}`);
+      }
+      const players = output.split(/\r?\n/).filter(Boolean);
+      const results = await Promise.all(players.map((player, index) => this.readPlayer(player, index === 0)));
+      if (generation !== this.generation) return null;
+      for (const player of this.artworkCache.keys()) {
+        if (!players.includes(player)) this.artworkCache.delete(player);
+      }
+      this.updateSources(results.filter((source): source is DetectedSource => source !== null));
+      return this.currentTrack;
+    } catch (error) {
+      if (generation === this.generation) this.emit("error", error);
+      return this.currentTrack;
+    }
+  }
+
+  private async readPlayer(player: string, systemActive: boolean): Promise<DetectedSource | null> {
+    const proc = spawn(["playerctl", "--player", player, "metadata", "--format", FORMAT], { stdout: "pipe", stderr: "pipe" });
+    const [output, stderr, exitCode] = await Promise.all([
+      new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited,
+    ]);
+    if (exitCode !== 0) {
+      this.emit("error", new Error(`Could not read ${player}: ${stderr.trim() || `exit code ${exitCode}`}`));
+      return null;
+    }
+    const [title, artist, album, artUrl, status, length, position] = output.trimEnd().split(SEPARATOR);
+    const id = player.replace(/\.instance\d+$/, "");
+    const track: NowPlayingData = {
+      title: title || "Unknown Title",
+      artist: artist || "Unknown Artist",
+      album: album || undefined,
+      playing: status === "Playing",
+      duration: length ? Number(length) / 1000000 : undefined,
+      elapsedTime: position ? Number(position) / 1000000 : undefined,
+      bundleIdentifier: id,
+    };
+    if (artUrl) {
+      if (artUrl.startsWith("file://")) {
+        const cached = this.artworkCache.get(player);
+        let artwork = cached?.url === artUrl ? cached.data : undefined;
+        if (!artwork) {
+          try {
+            const file = Bun.file(fileURLToPath(artUrl));
+            const bytes = await file.arrayBuffer();
+            artwork = `data:${file.type || "image/jpeg"};base64,${Buffer.from(bytes).toString("base64")}`;
+            this.artworkCache.set(player, { url: artUrl, data: artwork });
+          } catch (error) {
+            this.emit("error", error);
+          }
+        }
+        track.coverUrl = artwork;
+      } else if (artUrl.startsWith("http://") || artUrl.startsWith("https://")) {
+        track.coverUrl = artUrl;
+      }
+    }
+    return { id, track, systemActive };
+  }
+
   stop(): void {
-    if (this.pollInterval) {
-      clearInterval(this.pollInterval);
-      this.pollInterval = null;
-    }
-    if (this.followProcess) {
-      this.followProcess.kill();
-      this.followProcess = null;
-    }
+    this.generation++;
+    if (this.pollInterval) clearInterval(this.pollInterval);
+    this.pollInterval = null;
+    this.pending = null;
+    this.artworkCache.clear();
+    this.clearSources();
   }
 }
