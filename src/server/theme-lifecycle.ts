@@ -140,12 +140,17 @@ export function addThemeLifecycleScript(content: string, state: { theme: string;
         const queued = [...queuedTracks];
         queuedTracks.clear();
         const latest = queued.at(-1);
-        if (latest && JSON.parse(latest[1].data) !== null) {
+        const resumed = latest && JSON.parse(latest[1].data) !== null;
+        if (resumed) {
           restoreOverlay();
           sourceExited = false;
           hasTrack = true;
         }
         for (const [source, event] of queued) forwardTrack(source, event);
+        if (resumed) {
+          started = false;
+          start();
+        }
       }
 
       function onTrack(source, event) {
@@ -166,6 +171,12 @@ export function addThemeLifecycleScript(content: string, state: { theme: string;
           if (sourceExited) {
             restoreOverlay();
             sourceExited = false;
+            hasTrack = true;
+            event.stopImmediatePropagation();
+            forwardTrack(source, event);
+            started = false;
+            start();
+            return;
           }
           hasTrack = true;
           return;

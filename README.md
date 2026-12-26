@@ -121,7 +121,7 @@ A theme is a single `theme.html` file that connects to the SSE endpoint:
 
 Orpheus provides default startup and Exit animations. Themes can replace
 them by handling the `orpheus:start` and `orpheus:stop` window events and
-calling `preventDefault()`:
+calling `preventDefault()`.
 
 Users can disable either animation in the desktop interface. When disabled,
 the corresponding event is not sent to themes; disabling the Exit animation
@@ -154,7 +154,7 @@ animations are limited to ten seconds.
 ### Publish to Marketplace
 
 1. Push your theme to GitHub
-2. Submit a PR to [orpheus-themes](https://github.com/Collectif-Pixel/orpheus-themes) registry
+2. Submit a PR to [orpheus-themes](https://github.com/Tiakin/orpheus-themes) registry
 
 ## API
 

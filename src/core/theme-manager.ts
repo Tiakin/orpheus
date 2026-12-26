@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import { getThemesDir, loadConfig, saveConfig } from "./config";
 
 const execFileAsync = promisify(execFile);
-const REGISTRY_URL = "https://raw.githubusercontent.com/Collectif-Pixel/orpheus-themes/main/registry.json";
+const REGISTRY_URL = "https://raw.githubusercontent.com/Tiakin/orpheus-themes/main/registry.json";
 const MAX_ARCHIVE_BYTES = 64 * 1024 * 1024;
 const MAX_EXTRACTED_BYTES = 128 * 1024 * 1024;
 
