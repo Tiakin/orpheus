@@ -59,4 +59,5 @@ export interface ThemeConfig {
   version: string;
   path: string;
   revision?: string;
+  private?: boolean;
 }

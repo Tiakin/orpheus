@@ -172,7 +172,7 @@ function renderThemes(): void {
         updateMessage = "Update status unknown";
         break;
       case "error":
-        updateMessage = "Update check failed";
+        updateMessage = updateInfo?.authenticationRequired ? "GitHub token needed" : "Update check failed";
         break;
     }
     const messages = [
@@ -237,6 +237,37 @@ function setThemesOpen(open: boolean): void {
   themeList.querySelector<HTMLButtonElement>(".theme-toggle")?.setAttribute("aria-expanded", String(open));
 }
 
+function requestThemeToken(theme: string, reason: string | null): Promise<string | null> {
+  const dialog = element<HTMLDialogElement>("theme-auth-dialog");
+  const form = element<HTMLFormElement>("theme-auth-form");
+  const input = element<HTMLInputElement>("theme-token");
+  const cancel = element<HTMLButtonElement>("theme-auth-cancel");
+  element("theme-auth-description").textContent = reason || `Enter the GitHub token for ${theme}.`;
+  input.value = "";
+  dialog.showModal();
+  input.focus();
+  return new Promise((resolve) => {
+    let token: string | null = null;
+    const submit = (event: Event) => {
+      event.preventDefault();
+      if (!input.value.trim()) return;
+      token = input.value.trim();
+      dialog.close();
+    };
+    const close = () => {
+      form.removeEventListener("submit", submit);
+      cancel.removeEventListener("click", closeDialog);
+      dialog.removeEventListener("close", close);
+      input.value = "";
+      resolve(token);
+    };
+    const closeDialog = () => dialog.close();
+    form.addEventListener("submit", submit);
+    cancel.addEventListener("click", closeDialog);
+    dialog.addEventListener("close", close);
+  });
+}
+
 async function refresh(): Promise<void> {
   try {
     const state = await rpc.request.status({});
@@ -272,15 +303,25 @@ async function refresh(): Promise<void> {
 }
 
 async function checkUpdate(name: string): Promise<void> {
+  if (working) return;
+  working = true;
+  renderThemes();
   try {
     const request = rpc.request.checkThemeUpdate({ theme: name });
     await refresh();
-    const result = await request;
+    let result = await request;
+    if (result.authenticationRequired) {
+      const token = await requestThemeToken(name, result.error);
+      if (!token) return;
+      result = await rpc.request.checkThemeUpdate({ theme: name, token });
+    }
     if (result.error) showError(result.error);
   } catch (reason) {
     showError(reason instanceof Error ? reason.message : String(reason));
+  } finally {
+    working = false;
+    await refresh();
   }
-  await refresh();
 }
 
 async function action(name: DesktopAction, value?: string): Promise<boolean> {
@@ -291,7 +332,12 @@ async function action(name: DesktopAction, value?: string): Promise<boolean> {
   renderThemes();
   renderSources();
   try {
-    const result = await rpc.request.action(value === undefined ? { action: name } : { action: name, value });
+    let result = await rpc.request.action(value === undefined ? { action: name } : { action: name, value });
+    if (result.authenticationRequired && value) {
+      const token = await requestThemeToken(value, result.error);
+      if (!token) return false;
+      result = await rpc.request.action({ action: name, value, token });
+    }
     if (result.error) {
       lastStatusError = result.error;
       showError(result.error);
@@ -331,7 +377,11 @@ element<HTMLFormElement>("port-form").addEventListener("submit", (event) => {
 });
 element<HTMLFormElement>("install-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  void action("install", element<HTMLInputElement>("theme-name").value.trim());
+  const input = element<HTMLInputElement>("theme-name");
+  const value = input.value;
+  void action("install", value.trim()).then((installed) => {
+    if (installed && input.value === value) input.value = "";
+  });
 });
 await refresh();
 await loadCatalog();

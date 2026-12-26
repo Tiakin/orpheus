@@ -172,6 +172,25 @@ select {
   min-width: 0;
   flex: 1 1 180px;
 }
+dialog {
+  max-width: min(420px, calc(100vw - 48px));
+  box-sizing: border-box;
+  border: 1px solid #55566a;
+  border-radius: 8px;
+  background: #171821;
+  color: #f4f4fa;
+}
+dialog::backdrop {
+  background: #000a;
+}
+#theme-token {
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: 8px;
+}
+#theme-auth-form .row {
+  justify-content: flex-end;
+}
 .error {
   border: 1px solid #aa5360;
   border-radius: 8px;

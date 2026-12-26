@@ -1,7 +1,8 @@
-import { join } from "node:path";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { extname, isAbsolute, join, relative, sep } from "node:path";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { mediaDetector } from "../core/media";
 import { loadConfig, getThemesDir } from "../core/config";
+import { listInstalledThemes } from "../core/theme-manager";
 import { cleanupPid } from "../core/daemon";
 import { defaultTheme } from "../themes/default";
 import { SSE_KEEP_ALIVE_MS, VERSION } from "../core/constants";
@@ -86,12 +87,63 @@ function loadThemeFile(themePath: string): string | null {
   }
 }
 
+function isInstalledTheme(theme: string): boolean {
+  return listInstalledThemes().some((installed) => process.platform === "win32"
+    ? installed.toLowerCase() === theme.toLowerCase()
+    : installed === theme);
+}
+
+function themeImage(path: string): Response {
+  let parts: string[];
+  try {
+    parts = path.slice("/theme-assets/".length).split("/").map(decodeURIComponent);
+  } catch {
+    return new Response("Not Found", { status: 404 });
+  }
+  const first = parts[0];
+  const themeParts = first?.startsWith("@") ? parts.slice(0, 2) : parts.slice(0, 1);
+  const fileParts = parts.slice(themeParts.length);
+  if (!first || (first.startsWith("@") && themeParts.length !== 2) || !fileParts.length ||
+      parts.some((part) => !part || part === "." || part === ".." || part.startsWith(".") || /[\\/\0:]/.test(part))) {
+    return new Response("Not Found", { status: 404 });
+  }
+  const theme = themeParts.join("/");
+  if (!isInstalledTheme(theme)) return new Response("Not Found", { status: 404 });
+  const mimeTypes: Record<string, string> = {
+    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+    ".gif": "image/gif", ".webp": "image/webp", ".avif": "image/avif", ".ico": "image/x-icon",
+  };
+  const type = mimeTypes[extname(fileParts[fileParts.length - 1]!).toLowerCase()];
+  if (!type) return new Response("Not Found", { status: 404 });
+  try {
+    const root = realpathSync(join(getThemesDir(), theme));
+    const file = realpathSync(join(root, ...fileParts));
+    const fromRoot = relative(root, file);
+    if (!fromRoot || isAbsolute(fromRoot) || fromRoot === ".." || fromRoot.startsWith(`..${sep}`) || !statSync(file).isFile()) {
+      return new Response("Not Found", { status: 404 });
+    }
+    return new Response(Bun.file(file), {
+      headers: { "Content-Type": type, "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store" },
+    });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT" || (error as NodeJS.ErrnoException).code === "ENOTDIR") {
+      return new Response("Not Found", { status: 404 });
+    }
+    console.error("[Orpheus] Could not serve theme image:", error);
+    return new Response("Could not read theme image", { status: 500 });
+  }
+}
+
 async function handleRequest(req: Request): Promise<Response> {
   const url = new URL(req.url);
   const path = url.pathname;
 
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders() });
+  }
+
+  if (path.startsWith("/theme-assets/") && (req.method === "GET" || req.method === "HEAD")) {
+    return themeImage(path);
   }
 
   if (path === "/api/health") {
@@ -162,13 +214,22 @@ async function handleRequest(req: Request): Promise<Response> {
   if (path === "/now-playing") {
     const config = loadConfig();
     const themeName = url.searchParams.get("theme") || config.currentTheme;
+    if (themeName !== "default" && !isInstalledTheme(themeName)) {
+      return new Response(`Theme "${themeName}" not found`, { status: 404 });
+    }
 
-    const content = themeName === "default"
+    let content = themeName === "default"
       ? defaultTheme
       : loadThemeFile(join(getThemesDir(), themeName, "theme.html"));
 
     if (!content) {
       return new Response(`Theme "${themeName}" not found`, { status: 404 });
+    }
+    if (themeName !== "default" &&
+        /<meta\s+name=["']orpheus-local-assets["']\s+content=["']true["']\s*\/?>/i.test(content) &&
+        !/<base(?:\s|>)/i.test(content)) {
+      const base = `/theme-assets/${themeName.split("/").map(encodeURIComponent).join("/")}/`;
+      content = content.replace(/<head(?:\s[^>]*)?>/i, (head) => `${head}<base href="${base}">`);
     }
 
     return new Response(addThemeLifecycleScript(content, themeState(themeName)), {

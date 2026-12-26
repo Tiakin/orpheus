@@ -1,8 +1,7 @@
 import { defineCommand } from "citty";
-import { existsSync, readFileSync, rmSync } from "fs";
-import { join } from "path";
-import { execSync } from "child_process";
-import { getThemesDir, loadConfig, saveConfig } from "../../core/config";
+import { loadConfig } from "../../core/config";
+import { installTheme } from "../../core/theme-manager";
+import { withThemeAuthentication } from "../theme-auth";
 import { ui } from "../ui";
 
 export const updateCommand = defineCommand({
@@ -18,88 +17,24 @@ export const updateCommand = defineCommand({
     },
   },
   async run({ args }) {
-    const config = loadConfig();
-    const themeName = args.theme as string | undefined;
-
-    if (themeName) {
-      if (themeName === "default") {
-        ui.log.info("Default theme is built-in and cannot be updated");
-        return;
-      }
-
-      if (!themeName.startsWith("@") || !themeName.includes("/")) {
-        ui.log.error("Invalid format. Use: @user/theme-name");
-        process.exit(1);
-      }
-
-      await updateTheme(themeName, config);
-    } else {
-      const themes = Object.keys(config.themes);
-
-      if (themes.length === 0) {
-        ui.log.info("No themes to update");
-        return;
-      }
-
-      ui.br();
-      for (const theme of themes) {
-        await updateTheme(theme, config);
+    if (args.theme === "default") {
+      ui.log.info("Default theme is built-in and cannot be updated");
+      return;
+    }
+    const themes = args.theme ? [args.theme] : Object.keys(loadConfig().themes);
+    if (!themes.length) {
+      ui.log.info("No themes to update");
+      return;
+    }
+    for (const theme of themes) {
+      ui.spinner(`Updating ${ui.primary(theme)}...`);
+      try {
+        await withThemeAuthentication(theme, (token) => installTheme(theme, true, token));
+        ui.log.success(`Updated ${ui.primary(theme)}`);
+      } catch (error) {
+        ui.log.error(error instanceof Error ? error.message : String(error));
+        process.exitCode = 1;
       }
     }
   },
 });
-
-async function updateTheme(themeName: string, config: ReturnType<typeof loadConfig>): Promise<void> {
-  const [scope, name] = themeName.slice(1).split("/");
-  if (!scope || !name) {
-    ui.log.error(`Invalid theme: ${themeName}`);
-    return;
-  }
-
-  const themesDir = getThemesDir();
-  const themeDir = join(themesDir, themeName);
-
-  if (!existsSync(themeDir)) {
-    ui.log.error(`Theme ${themeName} is not installed`);
-    return;
-  }
-
-  ui.spinner(`Updating ${ui.primary(themeName)}...`);
-
-  const repoUrl = `https://github.com/${scope}/${name}.git`;
-
-  try {
-    rmSync(themeDir, { recursive: true, force: true });
-    execSync(`git clone --depth 1 ${repoUrl} "${themeDir}"`, { stdio: "ignore" });
-  } catch {
-    ui.log.error(`Failed to update ${themeName}`);
-    return;
-  }
-
-  const themeHtml = join(themeDir, "theme.html");
-  if (!existsSync(themeHtml)) {
-    ui.log.error(`Invalid theme: theme.html not found`);
-    rmSync(themeDir, { recursive: true, force: true });
-    return;
-  }
-
-  let version = "unknown";
-  const packageJsonPath = join(themeDir, "package.json");
-  if (existsSync(packageJsonPath)) {
-    try {
-      const pkg = JSON.parse(readFileSync(packageJsonPath, "utf-8"));
-      version = pkg.version || "unknown";
-    } catch {}
-  }
-
-  rmSync(join(themeDir, ".git"), { recursive: true, force: true });
-
-  config.themes[themeName] = {
-    repo: `github:${scope}/${name}`,
-    version,
-    path: themeDir,
-  };
-  saveConfig(config);
-
-  ui.log.success(`Updated ${ui.primary(themeName)} ${ui.dim(`v${version}`)}`);
-}

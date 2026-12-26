@@ -8,6 +8,31 @@ const execFileAsync = promisify(execFile);
 const REGISTRY_URL = "https://raw.githubusercontent.com/Tiakin/orpheus-themes/main/registry.json";
 const MAX_ARCHIVE_BYTES = 64 * 1024 * 1024;
 const MAX_EXTRACTED_BYTES = 128 * 1024 * 1024;
+const CREDENTIAL_SERVICE = "orpheus.github.theme";
+
+export class ThemeAuthenticationError extends Error {
+  constructor(theme: string, reason: "required" | "missing" | "rejected" | "invalid" = "required") {
+    super(reason === "missing"
+      ? `No GitHub token is saved for ${theme}. Enter a new token.`
+      : reason === "invalid"
+      ? `Cannot access ${theme}. The GitHub token may be invalid or expired, or the repository may not exist.`
+      : reason === "rejected"
+        ? `Cannot access ${theme}. The repository may not exist, or the GitHub token may be expired or lack access.`
+        : `Cannot access ${theme}. The repository may be private or may not exist.`);
+    this.name = "ThemeAuthenticationError";
+  }
+}
+
+function credentialKey(theme: string): { service: string; name: string } {
+  return { service: CREDENTIAL_SERVICE, name: theme.toLowerCase() };
+}
+
+async function themeToken(theme: string, provided?: string): Promise<string> {
+  const token = provided?.trim() || await Bun.secrets.get(credentialKey(theme));
+  if (!token) throw new ThemeAuthenticationError(theme, "missing");
+  if (/[\r\n]/.test(token)) throw new Error("Invalid GitHub token.");
+  return token;
+}
 
 export interface MarketplaceTheme {
   name: string;
@@ -117,13 +142,17 @@ export async function listMarketplaceThemes(): Promise<MarketplaceTheme[]> {
   });
 }
 
-async function githubRevision(owner: string, name: string): Promise<string> {
+async function githubRevision(owner: string, name: string, token?: string): Promise<string> {
   const response = await fetch(`https://api.github.com/repos/${owner}/${name}/commits/HEAD`, {
-    headers: { Accept: "application/vnd.github+json" },
+    headers: { Accept: "application/vnd.github+json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
     signal: AbortSignal.timeout(15000),
   });
   if (!response.ok) {
-    throw new Error(`Could not access the GitHub repository (HTTP ${response.status}). It must be public; GitHub may also limit requests.`);
+    if (response.status === 401 || response.status === 404 ||
+        (token && response.status === 403 && response.headers.get("x-ratelimit-remaining") !== "0")) {
+      throw new ThemeAuthenticationError(`@${owner}/${name}`, token ? (response.status === 401 ? "invalid" : "rejected") : "required");
+    }
+    throw new Error(`Could not access the GitHub repository (HTTP ${response.status}). Check GitHub access and rate limits.`);
   }
   const data: unknown = await response.json();
   if (!data || typeof data !== "object" || !("sha" in data) ||
@@ -160,8 +189,32 @@ async function readArchive(stream: ReadableStream<Uint8Array>, limit: number): P
   return result;
 }
 
-async function downloadTheme(owner: string, name: string, revision: string, checkout: string): Promise<void> {
-  const response = await fetch(`https://codeload.github.com/${owner}/${name}/tar.gz/${revision}`, {
+async function downloadTheme(owner: string, name: string, revision: string, checkout: string, token?: string): Promise<void> {
+  let url = `https://codeload.github.com/${owner}/${name}/tar.gz/${revision}`;
+  if (token) {
+    const redirect = await fetch(`https://api.github.com/repos/${owner}/${name}/tarball/${revision}`, {
+      headers: { Accept: "application/vnd.github+json", Authorization: `Bearer ${token}` },
+      redirect: "manual",
+      signal: AbortSignal.timeout(15000),
+    });
+    if (redirect.status === 401 || redirect.status === 404 ||
+        (redirect.status === 403 && redirect.headers.get("x-ratelimit-remaining") !== "0")) {
+      throw new ThemeAuthenticationError(`@${owner}/${name}`, redirect.status === 401 ? "invalid" : "rejected");
+    }
+    const location = redirect.headers.get("location");
+    if (redirect.status !== 302 || !location) throw new Error(`Could not access the theme archive (HTTP ${redirect.status}).`);
+    let target: URL;
+    try {
+      target = new URL(location);
+    } catch {
+      throw new Error("GitHub returned an invalid theme archive URL.");
+    }
+    if (target.protocol !== "https:" || target.hostname !== "codeload.github.com" || target.port) {
+      throw new Error("GitHub returned an invalid theme archive URL.");
+    }
+    url = target.href;
+  }
+  const response = await fetch(url, {
     signal: AbortSignal.timeout(120000),
   });
   if (!response.ok || !response.body) throw new Error(`Could not download the theme (HTTP ${response.status}).`);
@@ -191,19 +244,38 @@ async function downloadTheme(owner: string, name: string, revision: string, chec
   }
 }
 
-export async function checkThemeUpdate(theme: string): Promise<"available" | "current" | "unknown"> {
+export async function checkThemeUpdate(theme: string, providedToken?: string): Promise<"available" | "current" | "unknown"> {
   const [owner, name] = themeParts(theme);
   if (!existsSync(join(getThemesDir(), theme, "theme.html"))) throw new Error(`Theme ${theme} is not installed.`);
-  const revision = loadConfig().themes[theme]?.revision;
+  const installed = loadConfig().themes[theme];
+  const revision = installed?.revision;
   if (!revision) return "unknown";
-  const remote = Bun.which("git")
-    ? /^([a-f0-9]{40,64})\s+HEAD\s*$/i.exec((await execFileAsync("git", ["ls-remote", "--", `https://github.com/${owner}/${name}.git`, "HEAD"], { timeout: 15000 })).stdout)?.[1]
-    : await githubRevision(owner, name);
+  let remote: string | undefined;
+  if (providedToken || installed?.private) {
+    const token = await themeToken(theme, providedToken);
+    remote = await githubRevision(owner, name, token);
+    if (providedToken) {
+      await Bun.secrets.set({ ...credentialKey(theme), value: token });
+      const config = loadConfig();
+      if (config.themes[theme]) {
+        config.themes[theme].private = true;
+        saveConfig(config);
+      }
+    }
+  } else if (Bun.which("git")) {
+    try {
+      remote = /^([a-f0-9]{40,64})\s+HEAD\s*$/i.exec((await execFileAsync("git", ["ls-remote", "--", `https://github.com/${owner}/${name}.git`, "HEAD"], { timeout: 15000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" } })).stdout)?.[1];
+    } catch {
+      remote = await githubRevision(owner, name);
+    }
+  } else {
+    remote = await githubRevision(owner, name);
+  }
   if (!remote) throw new Error(`Could not determine the latest revision of ${theme}.`);
   return remote === revision ? "current" : "available";
 }
 
-export async function installTheme(theme: string, update = false): Promise<void> {
+export async function installTheme(theme: string, update = false, providedToken?: string): Promise<void> {
   const [owner, name] = themeParts(theme);
   const config = loadConfig();
   const target = join(getThemesDir(), `@${owner}`, name);
@@ -218,8 +290,19 @@ export async function installTheme(theme: string, update = false): Promise<void>
   let committed = false;
   try {
     let revision: string;
-    if (Bun.which("git")) {
-      await execFileAsync("git", ["clone", "--depth", "1", "--", `https://github.com/${owner}/${name}.git`, checkout], { timeout: 120000 });
+    const authenticated = !!providedToken || !!config.themes[theme]?.private;
+    let token: string | undefined;
+    if (authenticated) {
+      token = await themeToken(theme, providedToken);
+      revision = await githubRevision(owner, name, token);
+      await downloadTheme(owner, name, revision, checkout, token);
+    } else if (Bun.which("git")) {
+      try {
+        await execFileAsync("git", ["clone", "--depth", "1", "--", `https://github.com/${owner}/${name}.git`, checkout], { timeout: 120000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" } });
+      } catch (error) {
+        await githubRevision(owner, name);
+        throw error;
+      }
       revision = (await execFileAsync("git", ["-C", checkout, "rev-parse", "HEAD"])).stdout.trim();
       rmSync(join(checkout, ".git"), { recursive: true, force: true });
     } else {
@@ -234,6 +317,7 @@ export async function installTheme(theme: string, update = false): Promise<void>
       const pkg: unknown = JSON.parse(readFileSync(packagePath, "utf8"));
       if (pkg && typeof pkg === "object" && "version" in pkg && typeof pkg.version === "string") version = pkg.version;
     }
+    if (providedToken && token) await Bun.secrets.set({ ...credentialKey(theme), value: token });
     mkdirSync(join(root, `@${owner}`), { recursive: true });
     if (update) {
       renameSync(target, backup);
@@ -243,7 +327,7 @@ export async function installTheme(theme: string, update = false): Promise<void>
     installed = true;
     // Reload after the network request to preserve changes made while cloning.
     const latest = loadConfig();
-    latest.themes[theme] = { repo: `github:${owner}/${name}`, version, path: target, revision };
+    latest.themes[theme] = { repo: `github:${owner}/${name}`, version, path: target, revision, ...(authenticated ? { private: true } : {}) };
     saveConfig(latest);
     committed = true;
   } finally {
@@ -255,12 +339,13 @@ export async function installTheme(theme: string, update = false): Promise<void>
   }
 }
 
-export function removeTheme(theme: string): void {
+export async function removeTheme(theme: string): Promise<void> {
   if (theme === "default") throw new Error("The default theme cannot be removed.");
   validateInstalledTheme(theme);
   const config = loadConfig();
   const target = join(getThemesDir(), theme);
   if (!existsSync(target)) throw new Error(`Theme directory for ${theme} is missing.`);
+  const isPrivate = !!config.themes[theme]?.private;
   const temporary = mkdtempSync(join(getThemesDir(), ".orpheus-theme-"));
   const backup = join(temporary, "previous");
   let moved = false;
@@ -275,5 +360,12 @@ export function removeTheme(theme: string): void {
   } finally {
     if (!committed && moved) renameSync(backup, target);
     rmSync(temporary, { recursive: true, force: true });
+  }
+  if (isPrivate) {
+    try {
+      await Bun.secrets.delete(credentialKey(theme));
+    } catch {
+      throw new Error(`Theme ${theme} was removed, but its GitHub token could not be deleted from the system credential store.`);
+    }
   }
 }

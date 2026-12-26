@@ -47,6 +47,7 @@ sudo apt install playerctl libgtk-3-0 libwebkit2gtk-4.1-0 libayatana-appindicato
 Other distributions need the equivalent GTK 3, WebKitGTK 4.1, Ayatana
 AppIndicator and librsvg packages. Your desktop environment must support a
 notification-area icon for Orpheus to continue running after its window closes.
+For private themes, you also need libsecret and an unlocked Secret Service keyring.
 
 ### macOS
 
@@ -93,6 +94,10 @@ The optional CLI builds are also available on the releases page; run
 Browse the catalog in the desktop interface, or install a GitHub theme using
 `@owner/repository`. You can select, update and remove installed themes there.
 
+For private themes, enter a fine-grained GitHub token with **Contents:Read-only** access when asked.
+Orpheus saves it in your system credential store, enter a new token if it expires.
+Removing the theme deletes the token.
+
 ### Create a Theme
 
 Use the [theme template](https://github.com/Collectif-Pixel/orpheus-theme-template) to get started:
@@ -101,7 +106,7 @@ Use the [theme template](https://github.com/Collectif-Pixel/orpheus-theme-templa
 gh repo create my-theme --template Collectif-Pixel/orpheus-theme-template
 ```
 
-A theme is a single `theme.html` file that connects to the SSE endpoint:
+A theme has a `theme.html` file that connects to the SSE endpoint:
 
 ```html
 <!DOCTYPE html>
@@ -118,6 +123,14 @@ A theme is a single `theme.html` file that connects to the SSE endpoint:
 </body>
 </html>
 ```
+
+If your installed theme includes local images, add `<meta name="orpheus-local-assets" content="true">` inside `<head>`.
+Use relative paths such as `images/background.png` for the images. Orpheus loads
+them from the installed theme, even when the overlay URL pins a theme.
+Supported formats are PNG, JPEG, GIF, WebP, AVIF and ICO. Use absolute paths
+such as `/api/stream` for Orpheus API requests, and do not add a separate
+`<base>` element. The Orpheus server serves these images, so clients that can
+reach it may be able to access them.
 
 Orpheus provides default startup and Exit animations. Themes can replace
 them by handling the `orpheus:start` and `orpheus:stop` window events and

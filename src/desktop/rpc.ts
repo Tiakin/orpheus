@@ -9,6 +9,7 @@ export type DesktopMediaSource = Omit<MediaSource, "track"> & { playing: boolean
 export interface ThemeUpdate {
   state: "checking" | "available" | "current" | "unknown" | "error";
   error?: string;
+  authenticationRequired?: boolean;
 }
 
 export interface DesktopStatus {
@@ -29,13 +30,18 @@ export interface DesktopStatus {
   error: string | null;
 }
 
+export interface ThemeActionResult {
+  error: string | null;
+  authenticationRequired?: boolean;
+}
+
 export type DesktopRPC = {
   bun: RPCSchema<{
     requests: {
       status: { params: {}; response: DesktopStatus };
-      action: { params: { action: DesktopAction; value?: string }; response: { error: string | null } };
+      action: { params: { action: DesktopAction; value?: string; token?: string }; response: ThemeActionResult };
       marketplace: { params: {}; response: MarketplaceTheme[] };
-      checkThemeUpdate: { params: { theme: string }; response: { error: string | null } };
+      checkThemeUpdate: { params: { theme: string; token?: string }; response: ThemeActionResult };
     };
     messages: {};
   }>;

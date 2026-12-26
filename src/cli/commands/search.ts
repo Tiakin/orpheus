@@ -1,10 +1,9 @@
 import { defineCommand } from "citty";
 import * as p from "@clack/prompts";
 import pc from "picocolors";
-import { existsSync, mkdirSync, readFileSync, rmSync } from "fs";
-import { join } from "path";
-import { execSync } from "child_process";
-import { getThemesDir, loadConfig, saveConfig } from "../../core/config";
+import { loadConfig } from "../../core/config";
+import { installTheme, removeTheme, selectTheme } from "../../core/theme-manager";
+import { withThemeAuthentication } from "../theme-auth";
 
 const REGISTRY_URL = "https://raw.githubusercontent.com/Collectif-Pixel/orpheus-themes/main/registry.json";
 
@@ -96,46 +95,10 @@ export const searchCommand = defineCommand({
       process.exit(0);
     }
 
-    const parts = selectedTheme.name.slice(1).split("/");
-    const scope = parts[0];
-    const name = parts[1] || "";
-    const themesDir = getThemesDir();
-    const scopeDir = join(themesDir, `@${scope}`);
-    const themeDir = join(scopeDir, name);
-
     if (action === "install" || action === "update") {
       s.start(action === "install" ? "Installing..." : "Updating...");
-
-      if (existsSync(themeDir)) {
-        rmSync(themeDir, { recursive: true, force: true });
-      }
-
-      if (!existsSync(scopeDir)) {
-        mkdirSync(scopeDir, { recursive: true });
-      }
-
-      const repoUrl = `https://github.com/${scope}/${name}.git`;
-
       try {
-        execSync(`git clone --depth 1 ${repoUrl} "${themeDir}"`, { stdio: "ignore" });
-        rmSync(join(themeDir, ".git"), { recursive: true, force: true });
-
-        let version = "unknown";
-        const packageJsonPath = join(themeDir, "package.json");
-        if (existsSync(packageJsonPath)) {
-          try {
-            const pkg = JSON.parse(readFileSync(packageJsonPath, "utf-8"));
-            version = pkg.version || "unknown";
-          } catch {}
-        }
-
-        config.themes[selectedTheme.name] = {
-          repo: `github:${scope}/${name}`,
-          version,
-          path: themeDir,
-        };
-        saveConfig(config);
-
+        await withThemeAuthentication(selectedTheme.name, (token) => installTheme(selectedTheme.name, action === "update", token));
         s.stop(pc.green("Done"));
 
         const useNow = await p.confirm({
@@ -144,22 +107,20 @@ export const searchCommand = defineCommand({
         });
 
         if (useNow === true) {
-          config.currentTheme = selectedTheme.name;
-          saveConfig(config);
+          selectTheme(selectedTheme.name);
           p.outro(pc.green(`Theme set to ${selectedTheme.displayName}`));
         } else {
           p.outro(pc.dim(`Installed. Use with: orpheus use ${selectedTheme.name}`));
         }
-      } catch {
+      } catch (error) {
         s.stop(pc.red("Failed"));
-        p.cancel("Installation failed");
+        p.cancel(error instanceof Error ? error.message : String(error));
         process.exit(1);
       }
     }
 
     if (action === "use") {
-      config.currentTheme = selectedTheme.name;
-      saveConfig(config);
+      selectTheme(selectedTheme.name);
       p.outro(pc.green(`Theme set to ${selectedTheme.displayName}`));
     }
 
@@ -167,19 +128,12 @@ export const searchCommand = defineCommand({
       s.start("Removing...");
 
       try {
-        rmSync(themeDir, { recursive: true, force: true });
-        delete config.themes[selectedTheme.name];
-
-        if (config.currentTheme === selectedTheme.name) {
-          config.currentTheme = "default";
-        }
-
-        saveConfig(config);
+        await removeTheme(selectedTheme.name);
         s.stop(pc.green("Removed"));
         p.outro(pc.dim("Theme removed"));
-      } catch {
+      } catch (error) {
         s.stop(pc.red("Failed"));
-        p.cancel("Removal failed");
+        p.cancel(error instanceof Error ? error.message : String(error));
         process.exit(1);
       }
     }

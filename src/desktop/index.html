@@ -12,6 +12,18 @@
     <span id="error-message"></span>
     <button id="dismiss-error" type="button" aria-label="Dismiss notification"></button>
   </div>
+  <dialog id="theme-auth-dialog" aria-labelledby="theme-auth-title">
+    <form id="theme-auth-form">
+      <h2 id="theme-auth-title">Private GitHub theme</h2>
+      <p id="theme-auth-description"></p>
+      <label for="theme-token">GitHub token</label>
+      <input id="theme-token" type="password" autocomplete="off" required>
+      <div class="row">
+        <button id="theme-auth-cancel" class="secondary" type="button">Cancel</button>
+        <button type="submit">Continue</button>
+      </div>
+    </form>
+  </dialog>
   <main>
     <output id="tray-warning" class="error" hidden></output>
     <section>

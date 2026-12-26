@@ -6,9 +6,9 @@ import { loadConfig, saveConfig, setConfigDir } from "../core/config";
 import { VERSION } from "../core/constants";
 import { cleanupPid, isDaemonRunning, readPid, writePid } from "../core/daemon";
 import { mediaDetector } from "../core/media";
-import { checkThemeUpdate, getInstalledThemeDetails, installTheme, listInstalledThemes, listMarketplaceThemes, removeTheme, selectTheme } from "../core/theme-manager";
+import { checkThemeUpdate, getInstalledThemeDetails, installTheme, listInstalledThemes, listMarketplaceThemes, removeTheme, selectTheme, ThemeAuthenticationError } from "../core/theme-manager";
 import { notifyThemeChanged, startServer, stopServer } from "../server";
-import type { DesktopAction, DesktopRPC, DesktopStatus, ThemeUpdate } from "./rpc";
+import type { DesktopAction, DesktopRPC, DesktopStatus, ThemeActionResult, ThemeUpdate } from "./rpc";
 import { setMediaSourcePolicy, updateBlockedNames } from "./media-sources";
 import { acquireSingleInstance } from "./single-instance";
 
@@ -25,19 +25,21 @@ let tray: Tray;
 const themeUpdates = new Map<string, ThemeUpdate>();
 const checkVersions = new Map<string, number>();
 
-async function refreshThemeUpdate(theme: string): Promise<void> {
-  if (!theme.startsWith("@") || themeUpdates.get(theme)?.state === "checking") return;
+async function refreshThemeUpdate(theme: string, token?: string): Promise<ThemeActionResult> {
+  if (!theme.startsWith("@") || themeUpdates.get(theme)?.state === "checking") return { error: null };
   const version = (checkVersions.get(theme) ?? 0) + 1;
   checkVersions.set(theme, version);
   themeUpdates.set(theme, { state: "checking" });
   try {
-    const state = await checkThemeUpdate(theme);
+    const state = await checkThemeUpdate(theme, token);
     if (checkVersions.get(theme) === version) themeUpdates.set(theme, { state });
+    return { error: null };
   } catch (error) {
-    if (checkVersions.get(theme) !== version) return;
+    if (checkVersions.get(theme) !== version) return { error: null };
     const message = error instanceof Error ? error.message : String(error);
-    themeUpdates.set(theme, { state: "error", error: message });
+    themeUpdates.set(theme, { state: "error", error: message, ...(error instanceof ThemeAuthenticationError ? { authenticationRequired: true } : {}) });
     console.error(`[Orpheus] Could not check updates for ${theme}: ${message}`);
+    return { error: message, ...(error instanceof ThemeAuthenticationError ? { authenticationRequired: true } : {}) };
   }
 }
 
@@ -115,7 +117,7 @@ async function releaseServer(): Promise<void> {
   if (readPid() === process.pid) cleanupPid();
 }
 
-async function performAction(action: DesktopAction, value?: string): Promise<void> {
+async function performAction(action: DesktopAction, value?: string, token?: string): Promise<void> {
   if (action === "quit") {
     if (quitting) return;
     quitting = true;
@@ -173,17 +175,17 @@ async function performAction(action: DesktopAction, value?: string): Promise<voi
       }
       case "install":
         if (!value) throw new Error("Enter a theme name.");
-        await installTheme(value);
+        await installTheme(value, false, token);
         break;
       case "update":
         if (!value) throw new Error("Choose a theme.");
-        await installTheme(value, true);
+        await installTheme(value, true, token);
         resetThemeUpdate(value, "current");
         notifyThemeChanged(value);
         break;
       case "remove":
         if (!value) throw new Error("Choose a theme.");
-        removeTheme(value);
+        await removeTheme(value);
         resetThemeUpdate(value);
         notifyThemeChanged(value);
         break;
@@ -246,14 +248,20 @@ async function performAction(action: DesktopAction, value?: string): Promise<voi
   }
 }
 
-async function runAction(action: DesktopAction, value?: string): Promise<{ error: string | null }> {
+async function runAction(action: DesktopAction, value?: string, token?: string): Promise<ThemeActionResult> {
   try {
-    await performAction(action, value);
+    await performAction(action, value, token);
     return { error: null };
   } catch (error) {
-    lastError = error instanceof Error ? error.message : String(error);
-    console.error(`[Orpheus] ${lastError}`);
-    return { error: lastError };
+    const message = error instanceof Error ? error.message : String(error);
+    if (error instanceof ThemeAuthenticationError) {
+      lastError = null;
+      if (token) console.error(`[Orpheus] ${message}`);
+      return { error: message, authenticationRequired: true };
+    }
+    lastError = message;
+    console.error(`[Orpheus] ${message}`);
+    return { error: message };
   }
 }
 
@@ -268,12 +276,9 @@ function openWindow(): void {
     handlers: {
       requests: {
         status: () => status(),
-        action: ({ action, value }) => runAction(action, value),
+        action: ({ action, value, token }) => runAction(action, value, token),
         marketplace: () => listMarketplaceThemes(),
-        checkThemeUpdate: async ({ theme }) => {
-          await refreshThemeUpdate(theme);
-          return { error: themeUpdates.get(theme)?.error ?? null };
-        },
+        checkThemeUpdate: ({ theme, token }) => refreshThemeUpdate(theme, token),
       },
       messages: {},
     },
